@@ -1,9 +1,14 @@
+use zeroize::Zeroize;
+
 use crate::random::{KernelCsprng, Rng};
+
+// 4 ChaCha blocks (256B) minus 32B used for immediate re-keying
+const BUFFER_LEN: usize = 256;
 
 pub struct ChaCha20Csprng {
     key: [u32; 8],
-    buffer: [u8; 224], // 4 ChaCha blocks (256B) minus 32B used for immediate re-keying
-    pos: usize,        // Current read offset in buffer
+    buffer: [u8; BUFFER_LEN],
+    pos: usize, // Current read offset in buffer
     reseed_counter: u32,
     ready: bool,
 }
@@ -12,8 +17,8 @@ impl ChaCha20Csprng {
     pub const fn unseeded() -> Self {
         Self {
             key: [0; 8],
-            buffer: [0; 224],
-            pos: 224,
+            buffer: [0; BUFFER_LEN],
+            pos: BUFFER_LEN,
             reseed_counter: 0,
             ready: false,
         }
@@ -31,24 +36,63 @@ impl ChaCha20Csprng {
         out.copy_from_slice(&block[8..16]);
 
         // Zeroise block 0
-        block.fill(0);
-        core::hint::black_box(&block);
+        block.zeroize();
+
         out
     }
 
     fn refill(&mut self) {
-        let mut bytes = self.buffer;
-        self.fill_bytes(&mut bytes);
+        let mut eph_key = self.fast_key_erasure();
+        Self::fill_with_key(&mut eph_key, &mut self.buffer);
         self.pos = 0;
+    }
+
+    /// Zeroises the key before the functions returns
+    fn fill_with_key(key: &mut [u32; 8], mut dst: &mut [u8]) {
+        let nonce = [0u32; 2];
+
+        let mut counter = 1u64;
+        let mut block = [0u32; 16];
+        while !dst.is_empty() {
+            block = chacha20_block(&key, counter, nonce);
+            let take = dst.len().min(64);
+            write_words_partial(&block, &mut dst[..take]);
+
+            dst = &mut dst[take..];
+            counter = counter.wrapping_add(1);
+        }
+
+        key.zeroize();
+        block.zeroize();
+    }
+
+    /// Fill a slice with random bytes
+    ///
+    /// Contains a fast path for buffers > 256
+    /// Allows fill_slice to be inlined
+    fn fill_slice_slow(&mut self, mut buffer: &mut [u8]) {
+        while !buffer.is_empty() {
+            if self.pos == self.buffer.len() {
+                self.refill();
+            }
+
+            let avail = self.buffer.len() - self.pos;
+            let take = buffer.len().min(avail);
+
+            let entropy = &mut self.buffer[self.pos..self.pos + take];
+            buffer[..take].copy_from_slice(entropy);
+            entropy.zeroize();
+
+            buffer = &mut buffer[take..];
+            self.pos += take;
+        }
     }
 }
 
 impl Drop for ChaCha20Csprng {
     fn drop(&mut self) {
-        self.key.fill(0);
-        self.buffer.fill(0);
-        core::hint::black_box(&self.key);
-        core::hint::black_box(&self.buffer);
+        self.key.zeroize();
+        self.buffer.zeroize();
     }
 }
 
@@ -59,9 +103,33 @@ impl Rng for ChaCha20Csprng {
         }
 
         let val = self.buffer[self.pos];
-        self.buffer[self.pos] = 0; // Zeroise consumed byte to prevent backtracking
+        self.buffer[self.pos] = 0;
         self.pos += 1;
         val
+    }
+
+    /// Fill a slice with random bytes
+    ///
+    /// Contains a fast path for buffers > 256
+    #[inline]
+    fn fill_slice(&mut self, buffer: &mut [u8]) {
+        // fast path for larger buffers
+        if buffer.len() >= self.buffer.len() {
+            self.fill_bytes(buffer);
+            return;
+        }
+
+        if let Some(end) = self.pos.checked_add(buffer.len())
+            && end <= self.buffer.len()
+        {
+            let entropy = &mut self.buffer[self.pos..end];
+            buffer.copy_from_slice(entropy);
+            entropy.fill(0);
+            self.pos = end;
+            return;
+        }
+
+        self.fill_slice_slow(buffer);
     }
 }
 
@@ -70,7 +138,7 @@ impl KernelCsprng for ChaCha20Csprng {
         for (i, chunk) in seed.as_chunks::<4>().0.iter().enumerate() {
             self.key[i] ^= u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
-        self.fast_key_erasure();
+        self.refill();
         self.reseed_counter = self.reseed_counter.wrapping_add(1);
         self.ready = true;
     }
@@ -79,43 +147,32 @@ impl KernelCsprng for ChaCha20Csprng {
         self.seed(seed);
     }
 
-    fn fill_bytes(&mut self, mut dest: &mut [u8]) {
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
         if dest.is_empty() {
             return;
         }
 
         let mut eph_key = self.fast_key_erasure();
-        let nonce = [0u32; 2];
 
-        let mut counter = 1u64;
-        while !dest.is_empty() {
-            let mut block = chacha20_block(&eph_key, counter, nonce);
-            let take = dest.len().min(64);
-            write_words_partial(&block, &mut dest[..take]);
-
-            block.fill(0);
-            core::hint::black_box(&block);
-
-            dest = &mut dest[take..];
-            counter = counter.wrapping_add(1);
-        }
-
-        eph_key.fill(0);
-        core::hint::black_box(&eph_key);
+        Self::fill_with_key(&mut eph_key, dest);
     }
 }
 
 /// Helper function to copy from a u32 array to a u8 array.
-/// Since len dest might not be a multiple of 4, this helps fill dest.
-fn write_words_partial(words: &[u32; 16], dest: &mut [u8]) {
-    let full = dest.len() / 4;
-    for i in 0..full {
-        dest[i * 4..(i + 1) * 4].copy_from_slice(&words[i].to_le_bytes());
+/// Since len dst might not be a multiple of 4, this helps fill dst.
+fn write_words_partial(src: &[u32; 16], dst: &mut [u8]) {
+    let total_bytes = (src.len() * 4).min(dst.len());
+    let dst = &mut dst[..total_bytes];
+
+    let mut chunks = dst.chunks_exact_mut(4);
+    for (u32_val, chunk) in src.iter().zip(&mut chunks) {
+        chunk.copy_from_slice(&u32_val.to_le_bytes());
     }
-    let rem = dest.len() % 4;
-    if rem > 0 {
-        let last = words[full].to_le_bytes();
-        dest[full * 4..full * 4 + rem].copy_from_slice(&last[..rem]);
+
+    let remainder = chunks.into_remainder();
+    if !remainder.is_empty() {
+        let last_val = src[total_bytes / 4];
+        remainder.copy_from_slice(&last_val.to_le_bytes()[..remainder.len()]);
     }
 }
 

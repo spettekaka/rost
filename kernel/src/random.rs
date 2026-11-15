@@ -14,6 +14,7 @@ use rost_core::{
     sync::spinlock::Mutex,
     virtio::{self, rng::VirtIORng},
 };
+use zeroize::Zeroize;
 
 /// Global generation counter (0 = uninitialized, >=1 = seeded epoch).
 /// See `base_crng.generation` in Linux.
@@ -114,8 +115,7 @@ pub fn get_random_bytes(dest: &mut [u8]) {
                     let mut seed = to_le_bytes(&seed);
                     csprng.seed(&seed);
 
-                    seed.fill(0);
-                    core::hint::black_box(&seed);
+                    seed.zeroize();
                 });
                 PER_HART_SRSC[hart].generation = base_gen;
             })
