@@ -137,7 +137,7 @@ fn quarter_round(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     s[b] = s[b].rotate_left(7);
 }
 
-fn chacha20_block(key: &[u32; 8], cntr: u64, nonce: [u32; 2]) -> [u32; 16] {
+pub fn chacha20_block(key: &[u32; 8], cntr: u64, nonce: [u32; 2]) -> [u32; 16] {
     // RFC 7539 ChaCha20 constants
     // ASCII for "expand 32-byte k".
     const C0: u32 = 0x6170_7865;

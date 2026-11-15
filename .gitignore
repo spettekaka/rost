@@ -3,3 +3,4 @@ Cargo.lock
 tags
 .DS_Store
 index.html
+rost_core/target

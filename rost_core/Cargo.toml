@@ -12,3 +12,10 @@ log = "0.4.11"
 [target.'cfg(target_os = "none")'.dependencies]
 riscv = "0.16.1"
 riscv-rt = "0.18.0"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "chacha20"
+harness = false
