@@ -17,6 +17,10 @@ impl VirtIORng {
         Self { mmio }
     }
 
+    pub fn ack_interrupt(&mut self) {
+        let status = self.mmio.interrupt_status();
+        self.mmio.ack_interrupt(status);
+    }
     pub fn init(&mut self) {
         // Reset
         self.mmio.reset();

@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub mod common;
+// pub mod net;
 pub mod rng;
 pub mod virtio_mmio;
 
@@ -73,8 +74,8 @@ impl DeviceStatus {
     pub const DRIVER: Self = Self(0x2);
     pub const DRIVER_OK: Self = Self(0x4);
     pub const FEATURES_OK: Self = Self(0x8);
-    pub const ERROR: Self = Self(0x64);
-    pub const FAILED: Self = Self(0x128);
+    pub const ERROR: Self = Self(0x40);
+    pub const FAILED: Self = Self(0x80);
 
     pub const fn empty() -> Self {
         Self(0)
@@ -151,7 +152,7 @@ pub mod device {
             MACAddr4 = 0x17,
             MACAddr5 = 0x18,
             MACAddr6 = 0x19,
-            Status = 0x1a1,
+            Status = 0x1a,
         }
     }
 
@@ -174,6 +175,7 @@ pub struct VirtIODevice {
     addr: usize,
     device_type: VirtIODeviceType,
     vendor_id: u32,
+    claimed: bool,
 }
 
 impl VirtIODevice {
@@ -196,8 +198,16 @@ impl VirtIODevice {
         self.vendor_id
     }
 
-    pub fn registers(&self) -> LegacyMmioTransport {
+    fn registers(&self) -> LegacyMmioTransport {
         LegacyMmioTransport::new(self.addr)
+    }
+
+    pub fn claim(&mut self) {
+        self.claimed = true;
+    }
+
+    pub fn claimed(&self) -> bool {
+        self.claimed
     }
 }
 
@@ -234,6 +244,7 @@ impl VirtIOBus {
                     addr: base_addr,
                     device_type: VirtIODeviceType::from(device_id),
                     vendor_id,
+                    claimed: false,
                 });
             }
         }
@@ -274,8 +285,9 @@ impl VirtIOBus {
         &mut self,
         device_type: VirtIODeviceType,
     ) -> Option<(u32, LegacyMmioTransport)> {
-        for dev in self.devices.iter() {
-            if dev.device_type() == device_type {
+        for dev in self.devices.iter_mut() {
+            if dev.device_type() == device_type && !dev.claimed() {
+                dev.claim();
                 let transport = dev.registers();
                 return Some((dev.irq(), transport));
             }

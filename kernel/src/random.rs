@@ -8,11 +8,8 @@ use core::{
 use alloc::boxed::Box;
 
 use rost_core::{
-    consts::MAX_HARTS,
-    random::KernelCsprng,
-    random::chacha20::ChaCha20Csprng,
-    sync::spinlock::Mutex,
-    virtio::{self, rng::VirtIORng},
+    consts::MAX_HARTS, random::KernelCsprng, random::chacha20::ChaCha20Csprng,
+    sync::spinlock::Mutex, virtio::rng::VirtIORng,
 };
 use zeroize::Zeroize;
 
@@ -26,6 +23,8 @@ static BASE_CSPRNG: Mutex<ChaCha20Csprng> = Mutex::new({ ChaCha20Csprng::unseede
 static RESEED_TRIGGERED: AtomicBool = AtomicBool::new(false);
 
 static ENTROPY_BUF: SyncUnsafeCell<[u8; 32]> = SyncUnsafeCell::new([0u8; 32]);
+
+static VIRTIO_DEV: Mutex<Option<VirtIORng>> = Mutex::new(None);
 
 pub struct HartEntropySrc {
     generation: usize,
@@ -54,7 +53,12 @@ static mut PER_HART_SRSC: [HartEntropySrc; MAX_HARTS] = [
     HartEntropySrc::new(),
 ];
 
-pub fn init() {
+pub fn init(dev: VirtIORng) {
+    crate::interrupt::free(|| {
+        VIRTIO_DEV.with_lock(|d| {
+            *d = Some(dev);
+        })
+    });
     request_reseed();
 
     // Initiate a reseed tiemr
@@ -126,14 +130,14 @@ pub fn get_random_bytes(dest: &mut [u8]) {
 }
 
 fn get_virtio_entropy() {
-    let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::EntropySource)
-        .expect("Failed to get rng_device");
-    let mut rng_device = VirtIORng::new(mmio);
+    VIRTIO_DEV.with_lock(|dev| {
+        let dev = dev.as_mut().expect("VirtIORng not initialized");
 
-    // Safety: RESEED_TRIGGERED ensures exclusive access
-    unsafe {
-        rng_device.request_entropy(ENTROPY_BUF.get().cast::<u8>(), 32);
-    }
+        // Safety: RESEED_TRIGGERED ensures exclusive access
+        unsafe {
+            dev.request_entropy(ENTROPY_BUF.get().cast::<u8>(), 32);
+        }
+    });
 }
 
 fn to_le_bytes(input: &[u32; 8]) -> [u8; 32] {
@@ -145,11 +149,10 @@ fn to_le_bytes(input: &[u32; 8]) -> [u8; 32] {
 }
 
 pub fn handle_rng_interrupt() {
-    let (_, mut mmio) = virtio::take_transport(virtio::VirtIODeviceType::EntropySource)
-        .expect("Failed to get rng_device");
-
-    let status = mmio.interrupt_status();
-    mmio.ack_interrupt(status);
+    VIRTIO_DEV.with_lock(|dev| {
+        let dev = dev.as_mut().expect("VirtIORng not initialized");
+        dev.ack_interrupt();
+    });
 
     if RESEED_TRIGGERED.load(Ordering::Acquire) {
         // SAFETY: IRQ handler owns `ENTROPY_BUF` until release below.

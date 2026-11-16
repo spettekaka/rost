@@ -110,7 +110,7 @@ unsafe fn kmain() -> ! {
         rng_device.init();
 
         // If randomness fails to init, panic
-        random::init();
+        random::init(rng_device);
 
         // Release the other HARTs
         BOOT.store(true, Ordering::Relaxed);
