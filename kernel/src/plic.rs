@@ -7,7 +7,7 @@
 
 use core::ptr::addr_of_mut;
 
-use crate::arch::riscv::thread_pointer;
+use crate::{arch::riscv::thread_pointer, interrupt::register_irq_handler, uart::uart_interrupt};
 
 use log::info;
 
@@ -231,15 +231,21 @@ pub unsafe fn init() {
     info!("Initating PLIC");
     let plic = plic();
     unsafe { plic.init(InterruptId::Uart0) };
-    unsafe { plic.init(InterruptId::Virtio7) };
 }
 
 /// Initiate the plic for the current HART
 pub fn hartinit() {
     let plic = plic();
-    plic.enable(InterruptId::Uart0);
-    plic.enable(InterruptId::Virtio7);
     plic.set_threshold(Threshold::All);
-    plic.set_priority(InterruptId::Uart0, Priority::One);
-    plic.set_priority(InterruptId::Virtio7, Priority::One);
+    enable_irq(InterruptId::Uart0, uart_interrupt);
+}
+
+pub fn enable_irq(irq: InterruptId, handler: fn()) {
+    info!("Enabling PLIC IRQ: {}", irq as usize);
+    register_irq_handler(irq, handler);
+    let plic = plic();
+    unsafe { plic.init(irq) };
+
+    plic.enable(irq);
+    plic.set_priority(irq, Priority::One);
 }

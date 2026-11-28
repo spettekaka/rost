@@ -11,7 +11,7 @@ use kernel::dma::KernelDma;
 use kernel::klog;
 use kernel::mem;
 use kernel::page;
-use kernel::plic;
+use kernel::plic::{self, InterruptId};
 use kernel::random::{self, get_random_bytes};
 use kernel::trap;
 use kernel::uart;
@@ -106,10 +106,12 @@ unsafe fn kmain() -> ! {
         virtio::init();
         // Init devices
         let mut kernel_dma = KernelDma;
-        let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::EntropySource)
+        let (irq, mmio) = virtio::take_transport(virtio::VirtIODeviceType::EntropySource)
             .expect("Failed to get rng_device");
         let mut rng_device = rng::VirtIORng::new(mmio);
         rng_device.init(&mut kernel_dma);
+        // If randomness fails to init, panic
+        random::init(InterruptId::from(irq), rng_device);
 
         let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::NetworkCard)
             .expect("Failed to get network device");
@@ -118,9 +120,6 @@ unsafe fn kmain() -> ! {
             .init(&mut kernel_dma)
             .expect("Failed ot init VirtIO net device");
         net_device.print_mac();
-
-        // If randomness fails to init, panic
-        random::init(rng_device);
 
         // Release the other HARTs
         BOOT.store(true, Ordering::Relaxed);

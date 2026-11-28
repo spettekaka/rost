@@ -13,6 +13,8 @@ use rost_core::{
 };
 use zeroize::Zeroize;
 
+use crate::plic::{self, InterruptId};
+
 /// Global generation counter (0 = uninitialized, >=1 = seeded epoch).
 /// See `base_crng.generation` in Linux.
 static BASE_GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -53,7 +55,9 @@ static mut PER_HART_SRSC: [HartEntropySrc; MAX_HARTS] = [
     HartEntropySrc::new(),
 ];
 
-pub fn init(dev: VirtIORng) {
+pub fn init(irq: InterruptId, dev: VirtIORng) {
+    plic::enable_irq(irq, handle_rng_interrupt);
+
     crate::interrupt::free(|| {
         VIRTIO_DEV.with_lock(|d| {
             *d = Some(dev);

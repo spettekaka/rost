@@ -1,16 +1,19 @@
 extern crate alloc;
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::arch::riscv;
 use crate::interrupt;
 use crate::plic::{self, InterruptId};
-use crate::random::handle_rng_interrupt;
 use crate::timer::TIMER_QUEUE;
 use crate::trap::{disable_interrupts, restore_interrupts};
-use crate::uart::uart_interrupt;
 
 use rost_core::timer::TimerAction;
 
 use log::{debug, error};
+
+const MAX_PLIC_IRQS: usize = 16; // Covers Virtio0..7 (1..=8) and Uart (10)
+static IRQ_HANDLERS: [AtomicUsize; MAX_PLIC_IRQS] = [const { AtomicUsize::new(0) }; MAX_PLIC_IRQS];
 
 struct InterruptGuard {
     was_enabled: bool,
@@ -39,21 +42,26 @@ where
     f()
 }
 
+pub fn register_irq_handler(irq: InterruptId, handler: fn()) {
+    let idx = irq as usize;
+
+    assert!(idx > 0 && idx < MAX_PLIC_IRQS, "Invalid PLIC IRQ: {idx}");
+    IRQ_HANDLERS[idx].store(handler as usize, Ordering::Release);
+}
+
 /// Handle an interrupt from PLIC
 fn plic_interrupt() {
     let plic = plic::plic();
     if let Some(id) = plic.next_interrupt() {
-        match id {
-            InterruptId::Uart0 => uart_interrupt(),
-            InterruptId::Virtio0 => error!("Unhandled Virtio0 interrupts"),
-            InterruptId::Virtio1 => error!("Unhandled Virtio1 interrupts"),
-            InterruptId::Virtio2 => error!("Unhandled Virtio2 interrupts"),
-            InterruptId::Virtio3 => error!("Unhandled Virtio3 interrupts"),
-            InterruptId::Virtio4 => error!("Unhandled Virtio4 interrupts"),
-            InterruptId::Virtio5 => error!("Unhandled Virtio5 interrupts"),
-            InterruptId::Virtio6 => error!("Unhandled Virtio6 interrupts"),
-            InterruptId::Virtio7 => handle_rng_interrupt(),
-            InterruptId::Unknown => error!("Unkown PLIC interrupt ({:?}", id),
+        let handler_addr = IRQ_HANDLERS
+            .get(id as usize)
+            .map(|slot| slot.load(Ordering::Acquire))
+            .unwrap_or(0);
+        if handler_addr != 0 {
+            let handler: fn() = unsafe { core::mem::transmute(handler_addr) };
+            handler();
+        } else {
+            error!("Unhandled PLIC interrupt: {}", id as usize);
         }
         plic.complete(id as u32);
     }
