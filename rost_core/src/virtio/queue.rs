@@ -183,7 +183,7 @@ impl VirtioQueue {
 
         let mut head: Option<u16> = None;
 
-        for buffer in buffers.into_iter().rev() {
+        for buffer in buffers.iter().rev() {
             let idx = self.alloc_desc();
             self.next[idx as usize] = head.unwrap_or(FREE_END);
 

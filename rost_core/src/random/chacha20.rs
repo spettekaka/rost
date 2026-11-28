@@ -54,7 +54,7 @@ impl ChaCha20Csprng {
         let mut counter = 1u64;
         let mut block = [0u32; 16];
         while !dst.is_empty() {
-            block = chacha20_block(&key, counter, nonce);
+            block = chacha20_block(key, counter, nonce);
             let take = dst.len().min(64);
             write_words_partial(&block, &mut dst[..take]);
 
@@ -164,12 +164,12 @@ fn write_words_partial(src: &[u32; 16], dst: &mut [u8]) {
     let total_bytes = (src.len() * 4).min(dst.len());
     let dst = &mut dst[..total_bytes];
 
-    let mut chunks = dst.chunks_exact_mut(4);
-    for (u32_val, chunk) in src.iter().zip(&mut chunks) {
+    let chunks = dst.as_chunks_mut::<4>();
+    for (u32_val, chunk) in src.iter().zip(chunks.0.iter_mut()) {
         chunk.copy_from_slice(&u32_val.to_le_bytes());
     }
 
-    let remainder = chunks.into_remainder();
+    let remainder = chunks.1;
     if !remainder.is_empty() {
         let last_val = src[total_bytes / 4];
         remainder.copy_from_slice(&last_val.to_le_bytes()[..remainder.len()]);
