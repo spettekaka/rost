@@ -135,7 +135,7 @@ fn get_virtio_entropy() {
 
         // Safety: RESEED_TRIGGERED ensures exclusive access
         unsafe {
-            dev.request_entropy(ENTROPY_BUF.get().cast::<u8>(), 32);
+            let _ = dev.request_entropy(ENTROPY_BUF.get().cast::<u8>(), 32);
         }
     });
 }

@@ -67,6 +67,16 @@ impl LegacyMmioTransport {
         self.read_reg(LegacyMmioRegister::VendorId)
     }
 
+    pub fn host_features_sel(&mut self, sel: u32) -> u32 {
+        self.write_reg(LegacyMmioRegister::HostFeaturesSel, sel);
+        self.read_reg(LegacyMmioRegister::HostFeatures)
+    }
+
+    pub fn set_guest_features(&mut self, sel: u32, val: u32) {
+        self.write_reg(LegacyMmioRegister::GuestFeaturesSel, sel);
+        self.write_reg(LegacyMmioRegister::GuestFeatures, val);
+    }
+
     pub fn status(&self) -> DeviceStatus {
         let status = self.read_reg(LegacyMmioRegister::Status);
         DeviceStatus(status)

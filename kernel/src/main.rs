@@ -7,6 +7,7 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use kernel::clint;
+use kernel::dma::KernelDma;
 use kernel::klog;
 use kernel::mem;
 use kernel::page;
@@ -104,10 +105,11 @@ unsafe fn kmain() -> ! {
         // Probe virtio
         virtio::init();
         // Init devices
+        let mut kernel_dma = KernelDma;
         let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::EntropySource)
             .expect("Failed to get rng_device");
         let mut rng_device = rng::VirtIORng::new(mmio);
-        rng_device.init();
+        rng_device.init(&mut kernel_dma);
 
         // If randomness fails to init, panic
         random::init(rng_device);

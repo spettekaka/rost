@@ -3,6 +3,7 @@
 
 pub mod alloc;
 pub mod clint;
+pub mod dma;
 pub mod interrupt;
 pub mod klog;
 pub mod mem;
