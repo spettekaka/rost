@@ -47,8 +47,6 @@ pub struct VirtioQueueLayout {
 
 impl VirtioQueueLayout {
     pub const fn new(size: usize, align: usize, page_size: usize) -> Self {
-        let desc_offset = size * core::mem::size_of::<VirtqDesc>();
-
         let desc_bytes = size * core::mem::size_of::<VirtqDesc>();
 
         // VirtqAvailHeader + ring[N] + index
@@ -67,7 +65,7 @@ impl VirtioQueueLayout {
 
         Self {
             size,
-            desc_offset,
+            desc_offset: 0,
             avail_offset,
             used_offset,
             total_bytes,

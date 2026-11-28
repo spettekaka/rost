@@ -119,7 +119,7 @@ impl VirtioQueue {
         unsafe {
             self.dma
                 .virt
-                .byte_add(self.layout.desc_offset + size_of::<VirtqAvailHeader>() + slot * 2)
+                .byte_add(self.layout.avail_offset + size_of::<VirtqAvailHeader>() + slot * 2)
                 .cast::<u16>()
                 .as_ptr()
         }
@@ -177,7 +177,7 @@ impl VirtioQueue {
     }
 
     pub fn push(&mut self, buffers: &[QueueElement]) -> Result<u16, QueueError> {
-        if self.num_free as usize > buffers.len() {
+        if (self.num_free as usize) < buffers.len() {
             return Err(QueueError::QueueFull);
         }
 
