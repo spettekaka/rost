@@ -20,7 +20,7 @@ use rost_core::alloc::NUM_SLABS;
 use rost_core::arch;
 use rost_core::consts::PAGE_SIZE;
 use rost_core::virtio;
-use rost_core::virtio::rng;
+use rost_core::virtio::{net, rng};
 
 use log::{LevelFilter, info};
 
@@ -110,6 +110,14 @@ unsafe fn kmain() -> ! {
             .expect("Failed to get rng_device");
         let mut rng_device = rng::VirtIORng::new(mmio);
         rng_device.init(&mut kernel_dma);
+
+        let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::NetworkCard)
+            .expect("Failed to get network device");
+        let mut net_device = net::VirtIONet::new(mmio);
+        net_device
+            .init(&mut kernel_dma)
+            .expect("Failed ot init VirtIO net device");
+        net_device.print_mac();
 
         // If randomness fails to init, panic
         random::init(rng_device);

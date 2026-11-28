@@ -51,6 +51,16 @@ impl LegacyMmioTransport {
         unsafe { write_volatile(addr as *mut u32, val) };
     }
 
+    pub fn read_config_u8(&self, offset: usize) -> u8 {
+        let addr = self.addr + LegacyMmioRegister::ConfigSpace as usize + offset;
+        unsafe { read_volatile(addr as *mut u8) }
+    }
+
+    pub fn read_config_u16(&self, offset: usize) -> u16 {
+        let addr = self.addr + LegacyMmioRegister::ConfigSpace as usize + offset;
+        unsafe { read_volatile(addr as *mut u16) }
+    }
+
     pub fn magic_value(&self) -> u32 {
         self.read_reg(LegacyMmioRegister::MagicValue)
     }

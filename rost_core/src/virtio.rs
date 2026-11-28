@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub mod common;
-// pub mod net;
+pub mod net;
 pub mod queue;
 pub mod rng;
 pub mod virtio_mmio;
@@ -147,13 +147,19 @@ impl From<DescFlags> for u16 {
 pub mod device {
     pub mod network {
         pub enum RegisterOffset {
-            MACAddr1 = 0x100,
-            MACAddr2 = 0x101,
-            MACAddr3 = 0x102,
-            MACAddr4 = 0x103,
-            MACAddr5 = 0x104,
-            MACAddr6 = 0x105,
-            Status = 0x106,
+            MACAddr1 = 0x0,
+            MACAddr2 = 0x1,
+            MACAddr3 = 0x2,
+            MACAddr4 = 0x3,
+            MACAddr5 = 0x4,
+            MACAddr6 = 0x5,
+            Status = 0x6,
+        }
+
+        pub enum Features {
+            VirtIONetMAC = 1 << 5,
+            VirtioNetMrgRXBuf = 1 << 15,
+            VirtIONetStatus = 1 << 16,
         }
     }
 
