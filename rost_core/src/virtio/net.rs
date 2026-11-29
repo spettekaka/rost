@@ -1,19 +1,38 @@
+use zeroize::Zeroize;
+
 use crate::consts::PAGE_SIZE;
 use crate::dma::DmaAllocator;
 use crate::virtio::DeviceStatus;
 use crate::virtio::common::{QUEUE_SIZE, VirtioQueueLayout};
 use crate::virtio::device::network::{Features, RegisterOffset};
+use crate::virtio::net::frame::{MAX_RX_FRAMES, RxFrame, RxRing};
 use crate::virtio::net::pool::PacketPool;
-use crate::virtio::net::proto::NetError;
+use crate::virtio::net::proto::{NET_HDR_SIZE, NetError};
 use crate::virtio::queue::{QueueElement, VirtioQueue};
 use crate::virtio::virtio_mmio::LegacyMmioTransport;
 
+pub mod frame;
 pub mod pool;
 pub mod proto;
 
 pub const MAX_FRAME_BYTES: usize = 1524; // Eth hdr (14) + VLAN (4) + MTU (1500)
 pub const PKT_BUF_SIZE: usize = 2048;
 pub const MAC_LEN: usize = 6;
+
+pub const RX_QUEUE: u32 = 0;
+pub const TX_QUEUE: u32 = 1;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LinkStatus {
+    Up,
+    Down,
+}
+
+impl From<u16> for LinkStatus {
+    fn from(val: u16) -> Self {
+        if val & 1 == 0 { Self::Down } else { Self::Up }
+    }
+}
 
 pub struct VirtIONet {
     mmio: LegacyMmioTransport,
@@ -22,6 +41,7 @@ pub struct VirtIONet {
     rx_pool: Option<PacketPool>,
     tx_pool: Option<PacketPool>,
     mac: [u8; MAC_LEN],
+    frames: RxRing,
 }
 
 impl VirtIONet {
@@ -33,6 +53,7 @@ impl VirtIONet {
             rx_pool: None,
             tx_pool: None,
             mac: [0; MAC_LEN],
+            frames: RxRing::new(MAX_RX_FRAMES),
         }
     }
 
@@ -63,7 +84,7 @@ impl VirtIONet {
     }
 
     fn setup_rx(&mut self, alloc: &mut impl DmaAllocator) -> Result<bool, NetError> {
-        let rx_max = self.mmio.max_queue_size(0);
+        let rx_max = self.mmio.max_queue_size(RX_QUEUE);
         let rx_queue_size = (QUEUE_SIZE as u32).min(rx_max);
 
         let rx_pool = PacketPool::new(rx_queue_size as usize, alloc);
@@ -77,14 +98,15 @@ impl VirtIONet {
             Ok(q) => q,
             Err(e) => return Err(NetError::Queue(e)),
         };
-        self.mmio.setup_queue(0, rx_queue_size, rx_queue.phy_addr());
+        self.mmio
+            .setup_queue(RX_QUEUE, rx_queue_size, rx_queue.phy_addr());
         self.rx_queue = Some(rx_queue);
 
         self.populate_rx()
     }
 
     fn setup_tx(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), NetError> {
-        let tx_max = self.mmio.max_queue_size(1);
+        let tx_max = self.mmio.max_queue_size(TX_QUEUE);
         let tx_queue_size = (QUEUE_SIZE as u32).min(tx_max);
 
         let tx_pool = PacketPool::new(tx_queue_size as usize, alloc);
@@ -98,7 +120,8 @@ impl VirtIONet {
             Ok(q) => q,
             Err(e) => return Err(NetError::Queue(e)),
         };
-        self.mmio.setup_queue(1, tx_queue_size, tx_queue.phy_addr());
+        self.mmio
+            .setup_queue(TX_QUEUE, tx_queue_size, tx_queue.phy_addr());
         self.tx_queue = Some(tx_queue);
         Ok(())
     }
@@ -124,6 +147,19 @@ impl VirtIONet {
         );
     }
 
+    pub fn mac(&self) -> [u8; MAC_LEN] {
+        self.mac
+    }
+
+    pub fn link_up(&self) -> LinkStatus {
+        let val = self.mmio.read_config_u16(RegisterOffset::Status as usize);
+        LinkStatus::from(val)
+    }
+
+    pub fn frame(&mut self, frame: &mut RxFrame) -> bool {
+        self.frames.pop(frame)
+    }
+
     pub fn init(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), NetError> {
         // Reset
         self.mmio.reset();
@@ -133,11 +169,12 @@ impl VirtIONet {
         self.mmio.add_status(DeviceStatus::DRIVER);
 
         // Set features
-        let host_features = self.mmio.host_features_sel(0);
+        let host_features = self.mmio.host_features_sel(RX_QUEUE);
         let supported = (Features::VirtIONetMAC as u32) | (Features::VirtIONetStatus as u32);
 
-        self.mmio.set_guest_features(0, host_features & supported);
-        self.mmio.set_guest_features(1, 0);
+        self.mmio
+            .set_guest_features(RX_QUEUE, host_features & supported);
+        self.mmio.set_guest_features(TX_QUEUE, 0);
 
         // Setup queues
         self.mmio.set_guest_page_size(PAGE_SIZE as u32);
@@ -148,11 +185,82 @@ impl VirtIONet {
         self.mmio.add_status(DeviceStatus::DRIVER_OK);
 
         if pushed {
-            self.mmio.notify_queue(0);
+            self.mmio.notify_queue(RX_QUEUE);
         }
 
         self.read_mac();
 
         Ok(())
+    }
+
+    pub fn reclaim_tx(&mut self) -> Result<(), NetError> {
+        let tx_q = self.tx_queue.as_mut().ok_or(NetError::NotInitialized)?;
+        let tx_p = self.tx_pool.as_mut().ok_or(NetError::NotInitialized)?;
+
+        while let Some(head) = tx_q.pop_used() {
+            if let Some(slot) = tx_p.desc_to_slot[head.index as usize].take() {
+                tx_p.free_slots.push(slot);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
+        self.reclaim_tx()?;
+
+        if frame.len() > MAX_FRAME_BYTES {
+            return Err(NetError::FrameTooLarge);
+        }
+
+        if NET_HDR_SIZE + frame.len() > PKT_BUF_SIZE {
+            return Err(NetError::FrameTooLarge);
+        }
+
+        let tx_p = self.tx_pool.as_mut().ok_or(NetError::NotInitialized)?;
+        let slot = tx_p.free_slots.pop().ok_or(NetError::NoFreeBuffers)?;
+
+        tx_p.slot_mut(slot)[..NET_HDR_SIZE].zeroize();
+        tx_p.slot_mut(slot)[NET_HDR_SIZE..NET_HDR_SIZE + frame.len()].copy_from_slice(frame);
+
+        let entry = QueueElement {
+            paddr: tx_p.slot_paddr(slot),
+            len: (NET_HDR_SIZE + frame.len()) as u32,
+            write: false,
+        };
+
+        let tx_q = self.tx_queue.as_mut().ok_or(NetError::NotInitialized)?;
+        let head = match tx_q.push(&[entry]) {
+            Ok(head) => head,
+            Err(e) => return Err(NetError::Queue(e)),
+        };
+
+        tx_p.desc_to_slot[head as usize] = Some(slot);
+
+        self.mmio.notify_queue(TX_QUEUE);
+        Ok(())
+    }
+
+    pub fn recv_frame(&mut self) {
+        self.ack_interrupt();
+        self.reclaim_tx().expect("VirtIO-Net not initialized");
+    }
+
+    fn ack_interrupt(&mut self) {
+        let status = self.mmio.interrupt_status();
+        self.mmio.ack_interrupt(status);
+
+        let rx_q = self.rx_queue.as_mut().expect("VirtIO-Net not initialized");
+
+        while let Some(elem) = rx_q.pop_used() {
+            let rx_p = self.rx_pool.as_mut().expect("VirtIO-Net not initialized");
+            if let Some(slot) = rx_p.desc_to_slot[elem.index as usize].take() {
+                let frame = &rx_p.slot_ref(slot)[NET_HDR_SIZE..elem.len as usize];
+                let _ = self.frames.push(frame);
+                rx_p.free_slots.push(slot);
+            }
+        }
+
+        let _ = self.populate_rx();
+        self.mmio.notify_queue(RX_QUEUE);
     }
 }

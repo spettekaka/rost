@@ -7,6 +7,7 @@ pub mod dma;
 pub mod interrupt;
 pub mod klog;
 pub mod mem;
+pub mod net;
 pub mod page;
 pub mod plic;
 pub mod random;

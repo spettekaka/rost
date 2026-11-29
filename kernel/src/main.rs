@@ -3,6 +3,10 @@
 
 extern crate alloc;
 
+use alloc::vec;
+use alloc::vec::Vec;
+use rost_core::virtio::net::frame::RxFrame;
+
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,6 +14,7 @@ use kernel::clint;
 use kernel::dma::KernelDma;
 use kernel::klog;
 use kernel::mem;
+use kernel::net;
 use kernel::page;
 use kernel::plic::{self, InterruptId};
 use kernel::random::{self, get_random_bytes};
@@ -20,7 +25,7 @@ use rost_core::alloc::NUM_SLABS;
 use rost_core::arch;
 use rost_core::consts::PAGE_SIZE;
 use rost_core::virtio;
-use rost_core::virtio::{net, rng};
+use rost_core::virtio::rng;
 
 use log::{LevelFilter, info};
 
@@ -113,13 +118,32 @@ unsafe fn kmain() -> ! {
         // If randomness fails to init, panic
         random::init(InterruptId::from(irq), rng_device);
 
-        let (_, mmio) = virtio::take_transport(virtio::VirtIODeviceType::NetworkCard)
+        let (irq, mmio) = virtio::take_transport(virtio::VirtIODeviceType::NetworkCard)
             .expect("Failed to get network device");
-        let mut net_device = net::VirtIONet::new(mmio);
+        let mut net_device = virtio::net::VirtIONet::new(mmio);
         net_device
             .init(&mut kernel_dma)
             .expect("Failed ot init VirtIO net device");
         net_device.print_mac();
+        net::init(InterruptId::from(irq), net_device);
+
+        let arp_frame: Vec<u8> = vec![
+            // Ethernet II Header (14 bytes)
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Destination MAC (Broadcast)
+            0x52, 0x54, 0x00, 0x12, 0x34, 0x56, // Source MAC
+            0x08, 0x06, // EtherType: ARP
+            // ARP Payload (28 bytes)
+            0x00, 0x01, // Hardware type: Ethernet (1)
+            0x08, 0x00, // Protocol type: IPv4 (0x0800)
+            0x06, // Hardware size: 6
+            0x04, // Protocol size: 4
+            0x00, 0x01, // Opcode: Request (1)
+            0x52, 0x54, 0x00, 0x12, 0x34, 0x56, // Sender MAC
+            10, 0, 2, 25, // Sender IP
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Target MAC (00:00:00:00:00:00)
+            10, 0, 2, 2, // Target IP
+        ];
+        net::send_frame(&arp_frame);
 
         // Release the other HARTs
         BOOT.store(true, Ordering::Relaxed);
@@ -138,7 +162,11 @@ unsafe fn kmain() -> ! {
 
     info!("{:?}", entropy);
 
+    let mut rx_frame = RxFrame::EMPTY;
     loop {
+        while net::try_recv(&mut rx_frame) {
+            info!("RX {} bytes: {:02x?}", rx_frame.len(), rx_frame.as_slice());
+        }
         rost_core::arch::riscv::wait();
     }
 }
