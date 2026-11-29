@@ -6,6 +6,7 @@ pub mod arch;
 pub mod atomic_bitmap;
 pub mod consts;
 pub mod dma;
+pub mod net;
 pub mod rand;
 pub mod random;
 pub mod slab;

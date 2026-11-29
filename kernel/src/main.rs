@@ -166,6 +166,8 @@ unsafe fn kmain() -> ! {
     loop {
         while net::try_recv(&mut rx_frame) {
             info!("RX {} bytes: {:02x?}", rx_frame.len(), rx_frame.as_slice());
+            let eth_frame = rost_core::net::ethernet::EthFrame::new_checked(&rx_frame).unwrap();
+            info!("{}", eth_frame);
         }
         rost_core::arch::riscv::wait();
     }

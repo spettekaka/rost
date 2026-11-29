@@ -2,6 +2,7 @@ use zeroize::Zeroize;
 
 use crate::consts::PAGE_SIZE;
 use crate::dma::DmaAllocator;
+use crate::net::MacAddr;
 use crate::virtio::DeviceStatus;
 use crate::virtio::common::{QUEUE_SIZE, VirtioQueueLayout};
 use crate::virtio::device::network::{Features, RegisterOffset};
@@ -40,7 +41,7 @@ pub struct VirtIONet {
     tx_queue: Option<VirtioQueue>,
     rx_pool: Option<PacketPool>,
     tx_pool: Option<PacketPool>,
-    mac: [u8; MAC_LEN],
+    mac: MacAddr,
     frames: RxRing,
 }
 
@@ -52,7 +53,7 @@ impl VirtIONet {
             tx_queue: None,
             rx_pool: None,
             tx_pool: None,
-            mac: [0; MAC_LEN],
+            mac: MacAddr::EMPTY,
             frames: RxRing::new(MAX_RX_FRAMES),
         }
     }
@@ -127,27 +128,22 @@ impl VirtIONet {
     }
 
     fn read_mac(&mut self) {
-        self.mac[0] = self.mmio.read_config_u8(RegisterOffset::MACAddr1 as usize);
-        self.mac[1] = self.mmio.read_config_u8(RegisterOffset::MACAddr2 as usize);
-        self.mac[2] = self.mmio.read_config_u8(RegisterOffset::MACAddr3 as usize);
-        self.mac[3] = self.mmio.read_config_u8(RegisterOffset::MACAddr4 as usize);
-        self.mac[4] = self.mmio.read_config_u8(RegisterOffset::MACAddr5 as usize);
-        self.mac[5] = self.mmio.read_config_u8(RegisterOffset::MACAddr6 as usize);
+        let mut addr = [0u8; MAC_LEN];
+        addr[0] = self.mmio.read_config_u8(RegisterOffset::MACAddr1 as usize);
+        addr[1] = self.mmio.read_config_u8(RegisterOffset::MACAddr2 as usize);
+        addr[2] = self.mmio.read_config_u8(RegisterOffset::MACAddr3 as usize);
+        addr[3] = self.mmio.read_config_u8(RegisterOffset::MACAddr4 as usize);
+        addr[4] = self.mmio.read_config_u8(RegisterOffset::MACAddr5 as usize);
+        addr[5] = self.mmio.read_config_u8(RegisterOffset::MACAddr6 as usize);
+
+        self.mac = MacAddr::from_bytes(&addr);
     }
 
     pub fn print_mac(&self) {
-        log::info!(
-            "MAC: {:X}:{:X}:{:X}:{:X}:{:X}:{:X}",
-            self.mac[0],
-            self.mac[1],
-            self.mac[2],
-            self.mac[3],
-            self.mac[4],
-            self.mac[5]
-        );
+        log::info!("{}", self.mac);
     }
 
-    pub fn mac(&self) -> [u8; MAC_LEN] {
+    pub fn mac(&self) -> MacAddr {
         self.mac
     }
 
