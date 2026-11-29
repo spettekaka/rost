@@ -13,7 +13,7 @@ pub mod proto;
 
 pub const MAX_FRAME_BYTES: usize = 1524; // Eth hdr (14) + VLAN (4) + MTU (1500)
 pub const PKT_BUF_SIZE: usize = 2048;
-pub const MAC_LEN: usize = 5;
+pub const MAC_LEN: usize = 6;
 
 pub struct VirtIONet {
     mmio: LegacyMmioTransport,
@@ -109,16 +109,18 @@ impl VirtIONet {
         self.mac[2] = self.mmio.read_config_u8(RegisterOffset::MACAddr3 as usize);
         self.mac[3] = self.mmio.read_config_u8(RegisterOffset::MACAddr4 as usize);
         self.mac[4] = self.mmio.read_config_u8(RegisterOffset::MACAddr5 as usize);
+        self.mac[5] = self.mmio.read_config_u8(RegisterOffset::MACAddr6 as usize);
     }
 
     pub fn print_mac(&self) {
         log::info!(
-            "MAC: {}:{}:{}:{}:{}",
+            "MAC: {:X}:{:X}:{:X}:{:X}:{:X}:{:X}",
             self.mac[0],
             self.mac[1],
             self.mac[2],
             self.mac[3],
-            self.mac[4]
+            self.mac[4],
+            self.mac[5]
         );
     }
 
