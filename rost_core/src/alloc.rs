@@ -3,8 +3,7 @@ use core::alloc::{AllocError, Layout};
 use crate::{atomic_bitmap::AtomicPageAllocator, consts::PAGE_SIZE, slab::Slab};
 
 pub const NUM_SLABS: usize = 6;
-pub const MIN_SLAB_SIZE: usize = 4096;
-pub const MIN_HEAP_SIZE: usize = MIN_SLAB_SIZE * NUM_SLABS;
+pub const GROW_PAGES: usize = 4;
 const PAGES_PER_SLAB: usize = 1024;
 
 pub enum HeapAllocator {
@@ -25,7 +24,7 @@ impl<'a> Heap<'a> {
     /// # Safety
     ///
     /// The addresses are guaranteed to be correct by thec caller
-    pub unsafe fn new(page_allocator: &'a AtomicPageAllocator) -> Self {
+    pub fn new(page_allocator: &'a AtomicPageAllocator) -> Self {
         Self {
             page_allocator,
             slabs: [
@@ -52,10 +51,17 @@ impl<'a> Heap<'a> {
 
     pub fn allocate(&mut self, layout: Layout) -> Result<*mut u8, AllocError> {
         let effective_size = layout.size().max(layout.align());
-        if let Some(allocator) = Self::layout_to_allocator(effective_size)
-            && let Ok(ptr) = self.slabs[allocator as usize].allocate(layout)
-        {
-            return Ok(ptr);
+        if let Some(allocator) = Self::layout_to_allocator(effective_size) {
+            let slab = &mut self.slabs[allocator as usize];
+            if let Ok(ptr) = slab.allocate(layout) {
+                return Ok(ptr);
+            }
+
+            let ptr = self.page_allocator.alloc(GROW_PAGES).ok_or(AllocError)?;
+            // SAFETY: `ptr` is page-aligned (>= 4096, so aligned for all slab block sizes <= 2048)
+            // and valid for `GROW_PAGES * PAGE_SIZE` bytes.
+            unsafe { slab.grow(ptr, GROW_PAGES * PAGE_SIZE) };
+            return slab.allocate(layout);
         }
 
         if layout.align() > PAGE_SIZE {
