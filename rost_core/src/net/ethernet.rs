@@ -63,7 +63,7 @@ impl<T: AsRef<[u8]>> fmt::Display for EthFrame<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "EthernetII src:{} dst:{} type:{}",
+            "EthernetII dst:{} src:{} type:{}",
             self.dst_mac(),
             self.src_mac(),
             self.ethertype()
