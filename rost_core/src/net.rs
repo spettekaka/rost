@@ -14,7 +14,7 @@ pub enum EtherType {
 impl From<u16> for EtherType {
     fn from(value: u16) -> Self {
         match value {
-            0x080 => EtherType::Ipv4,
+            0x0800 => EtherType::Ipv4,
             0x0806 => EtherType::Arp,
             0x86DD => EtherType::Ipv6,
             val => EtherType::Unknown(val),
