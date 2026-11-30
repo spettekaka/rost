@@ -33,6 +33,8 @@ unsafe fn kmain() -> ! {
         boot::primary_init();
         boot::release_secondary_harts();
 
+        log::info!("Network interface MAC address: {}", net::mac_addr());
+
         loop {
             net::poll();
             rost_core::arch::riscv::wait();

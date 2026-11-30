@@ -1,4 +1,5 @@
 use rost_core::{
+    net::MacAddr,
     sync::spinlock::Mutex,
     virtio::net::{VirtIONet, frame::RxFrame},
 };
@@ -54,4 +55,13 @@ pub fn poll() {
         }
         rost_core::arch::riscv::wait();
     }
+}
+
+pub fn mac_addr() -> MacAddr {
+    crate::interrupt::free(|| {
+        VIRTIO_DEV.with_lock(|dev| {
+            let dev = dev.as_mut().expect("VirtIONet not initialized");
+            dev.mac()
+        })
+    })
 }
