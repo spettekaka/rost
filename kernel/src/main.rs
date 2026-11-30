@@ -42,7 +42,6 @@ unsafe fn kinit() -> ! {
         clint::timer_init();
     }
 
-    info!("Preparing for supervisor mode");
     unsafe { boot::enter_supervisor(kmain) }
 }
 
@@ -53,8 +52,8 @@ unsafe fn kinit() -> ! {
 /// Never returns.
 #[unsafe(no_mangle)]
 unsafe fn kmain() -> ! {
-    info!("Initiating hart: {}", arch::riscv::thread_pointer());
     if arch::riscv::thread_pointer() == 0 {
+        info!("Initiating hart: {}", arch::riscv::thread_pointer());
         // Setup allocator by reserving dedicated pages from the page allocator
         kernel::alloc::init();
         boot::init_hart();
@@ -85,6 +84,7 @@ unsafe fn kmain() -> ! {
         }
     } else {
         boot::wait_for_primary();
+        info!("Initiating hart: {}", arch::riscv::thread_pointer());
         boot::init_hart();
     }
 

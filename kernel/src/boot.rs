@@ -61,6 +61,6 @@ pub fn release_secondary_harts() {
 
 pub fn wait_for_primary() {
     while !BOOT.load(Ordering::Acquire) {
-        rost_core::arch::riscv::wait();
+        core::hint::spin_loop();
     }
 }
