@@ -43,3 +43,15 @@ pub fn handle_net_interrupt() {
         });
     });
 }
+
+pub fn poll() {
+    let mut rx_frame = RxFrame::EMPTY;
+    loop {
+        while try_recv(&mut rx_frame) {
+            log::debug!("RX {} bytes: {:02x?}", rx_frame.len(), rx_frame.as_slice());
+            let eth_frame = rost_core::net::ethernet::EthFrame::new_checked(&rx_frame).unwrap();
+            log::debug!("{}", eth_frame);
+        }
+        rost_core::arch::riscv::wait();
+    }
+}

@@ -2,7 +2,8 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ops::Deref;
 use core::ptr::null_mut;
 
-use rost_core::alloc::Heap;
+use rost_core::alloc::{Heap, NUM_SLABS};
+use rost_core::consts::PAGE_SIZE;
 use rost_core::sync::spinlock::Mutex;
 
 use log::info;
@@ -61,6 +62,16 @@ unsafe impl<'a> GlobalAlloc for LockedHeap<'a> {
             heap.deallocate(ptr, layout);
         }
     }
+}
+
+pub fn init() {
+    const PAGES_PER_SLAB: usize = 1024;
+    let heap_pages = PAGES_PER_SLAB * NUM_SLABS;
+    let heap_start = page::alloc(heap_pages);
+    assert!(!heap_start.is_null(), "Failed to allocate kernel heap");
+    unsafe {
+        LockedHeap::init(heap_start as usize, heap_pages * PAGE_SIZE);
+    };
 }
 
 #[global_allocator]
