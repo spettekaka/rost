@@ -10,3 +10,15 @@ riscv = "0.16.1"
 riscv-rt = "0.18.0"
 rost_core = { path = "../rost_core" }
 zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
+
+[features]
+test-harness = []
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "kernel"
+test = false
+bench = false

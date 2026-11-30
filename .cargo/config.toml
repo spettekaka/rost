@@ -8,11 +8,11 @@ hclippy = "clippy -p rost_core --lib --tests -- -D warnings"
 tclippy = "clippy --target riscv64imac-unknown-none-elf -- -D warnings"
 
 # Run your RISC-V kernel in QEMU
-krun = "run --release -p kernel --target riscv64imac-unknown-none-elf -Z build-std=alloc,core,compiler_builtins"
+krun = "run --release -p kernel --target riscv64imac-unknown-none-elf"
 # Build your RISC-V kernel
-kbuild = "build --release -p kernel --target riscv64imac-unknown-none-elf -Z build-std=alloc,core,compiler_builtins"
+kbuild = "build --release -p kernel --target riscv64imac-unknown-none-elf"
 # Run your RISC-V QEMU system/integration tests
-ktest = "test --relase -p kernel --target riscv64imac-unknown-none-elf -Z build-std=alloc,core,compiler_builtins"
+ktest = "test --release -p kernel --target riscv64imac-unknown-none-elf --features test-harness"
 
 kcheck = "check --target riscv64imac-unknown-none-elf"
 

@@ -3,11 +3,12 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use log::LevelFilter;
 use riscv::register::*;
 
 use rost_core::arch;
 
-use crate::{mem, plic, trap};
+use crate::{boot, clint, drivers, klog, mem, plic, trap, uart};
 
 /// Blocks harts > 0 from booting, gets set to true when hart 0
 /// is initated and interrupts are turned on
@@ -39,6 +40,28 @@ pub unsafe fn enter_supervisor(entry: unsafe extern "Rust" fn() -> !) -> ! {
     }
 
     unreachable!()
+}
+
+pub fn primary_init() {
+    // Setup allocator by reserving dedicated pages from the page allocator
+    crate::alloc::init();
+    boot::init_hart();
+    drivers::init();
+}
+
+pub fn early_init() {
+    // Perform init that should only execute once
+    klog::init(LevelFilter::Trace).expect("Failed to setup logger");
+    uart::Uart::new(uart::UART_BASE_ADDR).init();
+
+    log::info!("Booting Rost ...");
+    log::info!("Current hart: {}", mhartid::read());
+
+    unsafe {
+        mem::init();
+        plic::init();
+    }
+    clint::timer_init();
 }
 
 /// Initiate a hart

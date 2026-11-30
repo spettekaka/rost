@@ -92,6 +92,13 @@ pub unsafe fn init() {
             PteFlags::MMIO,
             "VirtIO",
         ),
+        #[cfg(feature = "test-harness")]
+        Region::new(
+            0x0010_0000,
+            0x0010_0000 + PAGE_SIZE,
+            PteFlags::MMIO,
+            "SiFive Test",
+        ),
     ];
 
     info!("Mapping the kernel");
