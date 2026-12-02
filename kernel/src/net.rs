@@ -1,5 +1,5 @@
 use rost_core::{
-    net::MacAddr,
+    net::{self, EtherType, MacAddr, arp::ArpPacket},
     sync::spinlock::Mutex,
     virtio::net::{VirtIONet, frame::RxFrame},
 };
@@ -50,8 +50,28 @@ pub fn poll() {
     loop {
         while try_recv(&mut rx_frame) {
             log::debug!("RX {} bytes: {:02x?}", rx_frame.len(), rx_frame.as_slice());
-            let eth_frame = rost_core::net::ethernet::EthFrame::new_checked(&rx_frame).unwrap();
+            let eth_frame = match rost_core::net::ethernet::EthFrame::new_checked(&rx_frame) {
+                Ok(frame) => frame,
+                Err(_) => {
+                    log::warn!("Invalid ethernet frame received");
+                    continue;
+                }
+            };
+
             log::debug!("{}", eth_frame);
+
+            match eth_frame.ethertype() {
+                EtherType::Arp => {
+                    if let Ok(arp) = ArpPacket::new_checked(eth_frame.payload()) {
+                        log::debug!("{}", arp);
+                    } else {
+                        log::warn!("Invalid arp packet received");
+                    }
+                }
+                EtherType::Ipv4 => todo!(),
+                EtherType::Ipv6 => todo!(),
+                EtherType::Unknown(val) => log::warn!("Unknown ethernet frame received"),
+            }
         }
         rost_core::arch::riscv::wait();
     }

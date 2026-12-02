@@ -4,12 +4,22 @@
 #![test_runner(kernel::testing::test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
+use core::net::Ipv4Addr;
+
 use riscv::register::mhartid;
 use riscv_rt::entry;
 
 use kernel::{boot, net, random};
 
-use rost_core::{arch, net::ethernet::EthFrame, virtio::net::frame::RxFrame};
+use rost_core::{
+    arch,
+    net::{
+        EtherType, MacAddr,
+        arp::{self, ArpPacket, Operation},
+        ethernet::{EthFrame, EthRepr},
+    },
+    virtio::net::frame::RxFrame,
+};
 
 #[entry]
 unsafe fn kinit() -> ! {
@@ -54,23 +64,26 @@ fn test_entropy_read() {
 
 #[test_case]
 fn test_arp_request_gets_reply() {
-    let arp_frame: [u8; 42] = [
-        // Ethernet II Header (14 bytes)
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Destination MAC (Broadcast)
-        0x52, 0x54, 0x00, 0x12, 0x34, 0x56, // Source MAC
-        0x08, 0x06, // EtherType: ARP
-        // ARP Payload (28 bytes)
-        0x00, 0x01, // Hardware type: Ethernet (1)
-        0x08, 0x00, // Protocol type: IPv4 (0x0800)
-        0x06, // Hardware size: 6
-        0x04, // Protocol size: 4
-        0x00, 0x01, // Opcode: Request (1)
-        0x52, 0x54, 0x00, 0x12, 0x34, 0x56, // Sender MAC
-        10, 0, 2, 25, // Sender IP
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Target MAC (00:00:00:00:00:00)
-        10, 0, 2, 2, // Target IP
-    ];
-    net::send_frame(&arp_frame);
+    let buffer = [0u8; 42];
+    let mut arp_frame = EthFrame::new_unchecked(buffer);
+    let eth_repr = EthRepr {
+        dst_mac: MacAddr::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+        src_mac: MacAddr::from_bytes(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+        ethertype: EtherType::Arp,
+    };
+    let arp_repr = arp::Repr {
+        operation: Operation::Request,
+        src_hardware_addr: MacAddr::from_bytes(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+        src_protocol_addr: Ipv4Addr::from_octets([10u8, 0u8, 2u8, 25u8]),
+        dst_hardware_addr: MacAddr::from_bytes(&[0x0, 0x0, 0x0, 0x0, 0x0, 0x0]),
+        dst_protocol_addr: Ipv4Addr::from_octets([10u8, 0u8, 2u8, 2u8]),
+    };
+
+    eth_repr.emit(&mut arp_frame);
+    let mut arp_pkt = ArpPacket::new_unchecked(arp_frame.payload_mut());
+    arp_repr.emit(&mut arp_pkt);
+
+    net::send_frame(&arp_frame.into_inner());
 
     let deadline = arch::riscv::uptime() + core::time::Duration::from_secs(2);
     let mut rx_frame = RxFrame::EMPTY;

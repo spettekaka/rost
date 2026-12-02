@@ -1,22 +1,25 @@
 use super::*;
 use crate::net::MacAddr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParserError {
-    Malformed,
-}
-
 pub const ETH_HDR_LEN: usize = 14;
 pub struct EthFrame<T: AsRef<[u8]>> {
     bytes: T,
 }
 
 impl<T: AsRef<[u8]>> EthFrame<T> {
+    pub fn new_unchecked(bytes: T) -> Self {
+        Self { bytes }
+    }
+
     pub fn new_checked(bytes: T) -> Result<Self, ParserError> {
         if bytes.as_ref().len() < ETH_HDR_LEN {
             return Err(ParserError::Malformed);
         }
         Ok(Self { bytes })
+    }
+
+    pub fn into_inner(self) -> T {
+        self.bytes
     }
 
     pub fn parse(bytes: T) -> Option<Self> {
