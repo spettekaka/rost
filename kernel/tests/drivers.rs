@@ -14,7 +14,7 @@ use rost_core::{arch, net::ethernet::EthFrame, virtio::net::frame::RxFrame};
 #[entry]
 unsafe fn kinit() -> ! {
     if mhartid::read() == 0 {
-        boot::early_init();
+        boot::early_init(log::LevelFilter::Off);
     }
     unsafe { boot::enter_supervisor(kmain) }
 }

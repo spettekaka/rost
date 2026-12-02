@@ -15,7 +15,7 @@ use riscv_rt::entry;
 #[entry]
 unsafe fn kinit() -> ! {
     if mhartid::read() == 0 {
-        boot::early_init();
+        boot::early_init(log::LevelFilter::Trace);
     }
 
     unsafe { boot::enter_supervisor(kmain) }

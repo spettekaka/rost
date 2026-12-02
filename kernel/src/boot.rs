@@ -49,9 +49,9 @@ pub fn primary_init() {
     drivers::init();
 }
 
-pub fn early_init() {
+pub fn early_init(log_level: LevelFilter) {
     // Perform init that should only execute once
-    klog::init(LevelFilter::Trace).expect("Failed to setup logger");
+    klog::init(log_level).expect("Failed to setup logger");
     uart::Uart::new(uart::UART_BASE_ADDR).init();
 
     log::info!("Booting Rost ...");
