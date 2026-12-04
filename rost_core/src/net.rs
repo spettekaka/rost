@@ -1,6 +1,16 @@
 use core::fmt::{self, Display};
 
+pub mod arp;
+pub mod arp_cache;
 pub mod ethernet;
+pub mod ipv4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParserError {
+    Malformed,
+    InvalidLength,
+    UnknownValue,
+}
 
 #[repr(u16)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +73,10 @@ impl MacAddr {
 
     pub fn is_broadcast(&self) -> bool {
         *self == Self::BROADCAST
+    }
+
+    pub fn is_multicast(&self) -> bool {
+        (self.0[0] & 1) != 0
     }
 }
 

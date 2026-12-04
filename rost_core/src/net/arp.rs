@@ -130,7 +130,7 @@ impl<T: AsRef<[u8]>> ArpPacket<T> {
     }
 
     pub fn protocol_type(&self) -> EtherType {
-        let bytes: [u8; 2] = self.bytes.as_ref()[field::HTYPE]
+        let bytes: [u8; 2] = self.bytes.as_ref()[field::PTYPE]
             .as_ref()
             .try_into()
             .expect("Invalid ArpPacket");
@@ -267,7 +267,7 @@ impl core::fmt::Display for Repr {
             f,
             "ARP type=Ethernet+IPv4 src={}/{} tgt={}/{} op={}",
             self.src_hardware_addr,
-            self.dst_protocol_addr,
+            self.src_protocol_addr,
             self.dst_hardware_addr,
             self.dst_protocol_addr,
             self.operation
