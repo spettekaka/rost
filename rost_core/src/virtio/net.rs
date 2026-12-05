@@ -3,6 +3,7 @@ use zeroize::Zeroize;
 use crate::consts::PAGE_SIZE;
 use crate::dma::DmaAllocator;
 use crate::net::MacAddr;
+use crate::net::device::NetDevice;
 use crate::virtio::DeviceStatus;
 use crate::virtio::common::{QUEUE_SIZE, VirtioQueueLayout};
 use crate::virtio::device::network::{Features, RegisterOffset};
@@ -236,9 +237,9 @@ impl VirtIONet {
         Ok(())
     }
 
-    pub fn recv_frame(&mut self) {
+    pub fn handle_interrupt(&mut self) -> Result<(), NetError> {
         self.ack_interrupt();
-        self.reclaim_tx().expect("VirtIO-Net not initialized");
+        self.reclaim_tx()
     }
 
     fn ack_interrupt(&mut self) {
@@ -258,5 +259,21 @@ impl VirtIONet {
 
         let _ = self.populate_rx();
         self.mmio.notify_queue(RX_QUEUE);
+    }
+}
+
+impl NetDevice for VirtIONet {
+    type Error = NetError;
+
+    fn mac(&self) -> MacAddr {
+        self.mac
+    }
+
+    fn send_frame(&mut self, frame: &[u8]) -> Result<(), Self::Error> {
+        self.send_frame(frame)
+    }
+
+    fn recv_frame(&mut self, dst: &mut RxFrame) -> bool {
+        self.frame(dst)
     }
 }

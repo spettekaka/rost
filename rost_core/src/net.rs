@@ -2,7 +2,9 @@ use core::fmt::{self, Display};
 
 pub mod arp;
 pub mod arp_cache;
+pub mod device;
 pub mod ethernet;
+pub mod interface;
 pub mod ipv4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

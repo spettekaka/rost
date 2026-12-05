@@ -1,18 +1,56 @@
 use rost_core::{
-    net::{self, EtherType, MacAddr, arp::ArpPacket},
+    consts::ARP_TTL_MS,
+    net::{MacAddr, device::NetDevice, interface::Interface},
     sync::spinlock::Mutex,
-    virtio::net::{VirtIONet, frame::RxFrame},
+    virtio::net::{VirtIONet, frame::RxFrame, proto::NetError},
 };
 
 use crate::plic::{self, InterruptId};
 
 static VIRTIO_DEV: Mutex<Option<VirtIONet>> = Mutex::new(None);
+static NET_IFACE: Mutex<Option<Interface>> = Mutex::new(None);
+
+struct KernelNetDevice;
+
+impl NetDevice for KernelNetDevice {
+    type Error = NetError;
+
+    fn mac(&self) -> MacAddr {
+        mac_addr()
+    }
+
+    fn send_frame(&mut self, frame: &[u8]) -> Result<(), Self::Error> {
+        crate::interrupt::free(|| {
+            VIRTIO_DEV.with_lock(|dev| {
+                let dev = dev.as_mut().expect("Device not initialized");
+                dev.send_frame(frame)
+            })
+        })
+    }
+
+    fn recv_frame(&mut self, rx: &mut RxFrame) -> bool {
+        crate::interrupt::free(|| {
+            VIRTIO_DEV.with_lock(|dev| {
+                if let Some(dev) = dev.as_mut() {
+                    return dev.frame(rx);
+                }
+                return false;
+            })
+        })
+    }
+}
 
 pub fn init(irq: InterruptId, dev: VirtIONet) {
+    let mac = dev.mac();
+    let iface = Interface::new(mac, None, ARP_TTL_MS);
+
     crate::interrupt::free(|| {
+        NET_IFACE.with_lock(|i| {
+            *i = Some(iface);
+        });
         VIRTIO_DEV.with_lock(|d| {
             *d = Some(dev);
-        })
+        });
     });
 
     plic::enable_irq(irq, handle_net_interrupt);
@@ -40,48 +78,26 @@ pub fn handle_net_interrupt() {
     crate::interrupt::free(|| {
         VIRTIO_DEV.with_lock(|dev| {
             let dev = dev.as_mut().expect("VirtIONet not initialized");
-            let _ = dev.recv_frame();
+            let _ = dev.handle_interrupt();
         });
     });
 }
 
 pub fn poll() {
-    let mut rx_frame = RxFrame::EMPTY;
-    loop {
-        while try_recv(&mut rx_frame) {
-            log::debug!("RX {} bytes: {:02x?}", rx_frame.len(), rx_frame.as_slice());
-            let eth_frame = match rost_core::net::ethernet::EthFrame::new_checked(&rx_frame) {
-                Ok(frame) => frame,
-                Err(_) => {
-                    log::warn!("Invalid ethernet frame received");
-                    continue;
-                }
-            };
+    let mut dev = KernelNetDevice;
+    let now = rost_core::arch::riscv::time_u64();
 
-            log::debug!("{}", eth_frame);
-
-            match eth_frame.ethertype() {
-                EtherType::Arp => {
-                    if let Ok(arp) = ArpPacket::new_checked(eth_frame.payload()) {
-                        log::debug!("{}", arp);
-                    } else {
-                        log::warn!("Invalid arp packet received");
-                    }
-                }
-                EtherType::Ipv4 => todo!(),
-                EtherType::Ipv6 => todo!(),
-                EtherType::Unknown(val) => log::warn!("Unknown ethernet frame received"),
+    crate::interrupt::free(|| {
+        NET_IFACE.with_lock(|iface| {
+            if let Some(iface) = iface.as_mut() {
+                iface.poll(&mut dev, now);
             }
-        }
-        rost_core::arch::riscv::wait();
-    }
+        });
+    });
 }
 
 pub fn mac_addr() -> MacAddr {
     crate::interrupt::free(|| {
-        VIRTIO_DEV.with_lock(|dev| {
-            let dev = dev.as_mut().expect("VirtIONet not initialized");
-            dev.mac()
-        })
+        NET_IFACE.with_lock(|iface| iface.as_ref().expect("Interface not initialized").hw_addr())
     })
 }
