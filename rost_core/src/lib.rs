@@ -1,6 +1,5 @@
 #![cfg_attr(not(test), no_std)]
 #![feature(binary_heap_pop_if)]
-#![feature(ip)]
 
 pub mod alloc;
 pub mod arch;

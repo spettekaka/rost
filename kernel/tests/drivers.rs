@@ -13,12 +13,7 @@ use kernel::{boot, net, random};
 
 use rost_core::{
     arch,
-    net::{
-        EtherType, MacAddr,
-        arp::{self, ArpPacket, Operation},
-        ethernet::{EthFrame, EthRepr},
-    },
-    virtio::net::frame::RxFrame,
+    net::{MacAddr, arp_cache::LookupResult, interface::Ipv4Config},
 };
 
 #[entry]
@@ -64,36 +59,23 @@ fn test_entropy_read() {
 
 #[test_case]
 fn test_arp_request_gets_reply() {
-    let buffer = [0u8; 42];
-    let mut arp_frame = EthFrame::new_unchecked(buffer);
-    let eth_repr = EthRepr {
-        dst_mac: MacAddr::from_bytes(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
-        src_mac: MacAddr::from_bytes(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
-        ethertype: EtherType::Arp,
-    };
-    let arp_repr = arp::Repr {
-        operation: Operation::Request,
-        src_hardware_addr: MacAddr::from_bytes(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
-        src_protocol_addr: Ipv4Addr::from_octets([10u8, 0u8, 2u8, 25u8]),
-        dst_hardware_addr: MacAddr::from_bytes(&[0x0, 0x0, 0x0, 0x0, 0x0, 0x0]),
-        dst_protocol_addr: Ipv4Addr::from_octets([10u8, 0u8, 2u8, 2u8]),
-    };
+    let gw = Ipv4Addr::new(10, 0, 2, 2); // Default QEMU host IP
 
-    eth_repr.emit(&mut arp_frame);
-    let mut arp_pkt = ArpPacket::new_unchecked(arp_frame.payload_mut());
-    arp_repr.emit(&mut arp_pkt);
+    net::configure_ipv4(Ipv4Config {
+        addr: Ipv4Addr::new(10, 0, 2, 25), // Default QEMU target
+        netmask: 24,
+        gw: Some(gw),
+    })
+    .expect("Failed to set IPv4 configuration");
 
-    net::send_frame(&arp_frame.into_inner());
+    net::send_arp_request(gw).expect("Failed to send ARP request");
 
     let deadline = arch::riscv::uptime() + core::time::Duration::from_secs(2);
-    let mut rx_frame = RxFrame::EMPTY;
     while arch::riscv::uptime() < deadline {
-        if net::try_recv(&mut rx_frame) {
-            let eth_frame =
-                EthFrame::new_checked(&rx_frame).expect("Received invalid ethernet frame");
-            if eth_frame.ethertype() == rost_core::net::EtherType::Arp {
-                return;
-            }
+        net::poll();
+        if let LookupResult::Hit(mac) = net::lookup_arp(gw) {
+            assert_ne!(mac, MacAddr::EMPTY);
+            return;
         }
     }
     panic!("Timed out waiting for ARP reply");

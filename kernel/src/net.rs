@@ -1,6 +1,13 @@
+use core::net::Ipv4Addr;
+
 use rost_core::{
     consts::ARP_TTL_MS,
-    net::{MacAddr, device::NetDevice, interface::Interface},
+    net::{
+        MacAddr,
+        arp_cache::LookupResult,
+        device::NetDevice,
+        interface::{Interface, Ipv4Config},
+    },
     sync::spinlock::Mutex,
     virtio::net::{VirtIONet, frame::RxFrame, proto::NetError},
 };
@@ -52,6 +59,48 @@ pub fn init(irq: InterruptId, dev: VirtIONet) {
     });
 
     plic::enable_irq(irq, handle_net_interrupt);
+}
+
+pub fn configure_ipv4(cfg: Ipv4Config) -> Result<(), NetError> {
+    crate::interrupt::free(|| {
+        NET_IFACE.with_lock(|i| {
+            if let Some(iface) = i.as_mut() {
+                iface.configure_ipv4(cfg);
+                Ok(())
+            } else {
+                Err(NetError::NotInitialized)
+            }
+        })
+    })
+}
+
+pub fn send_arp_request(ip: Ipv4Addr) -> Result<(), NetError> {
+    let mut dev = KernelNetDevice;
+    let now = rost_core::arch::riscv::time_u64();
+
+    crate::interrupt::free(|| {
+        NET_IFACE.with_lock(|i| {
+            if let Some(iface) = i.as_mut() {
+                iface.send_arp_request(&mut dev, ip, now)
+            } else {
+                Err(NetError::NotInitialized)
+            }
+        })
+    })
+}
+
+pub fn lookup_arp(ip: Ipv4Addr) -> LookupResult {
+    let now = rost_core::arch::riscv::time_u64();
+
+    crate::interrupt::free(|| {
+        NET_IFACE.with_lock(|i| {
+            if let Some(iface) = i.as_mut() {
+                iface.lookup_arp(ip, now)
+            } else {
+                LookupResult::Miss
+            }
+        })
+    })
 }
 
 pub fn send_frame(frame: &[u8]) {

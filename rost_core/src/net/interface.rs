@@ -6,7 +6,7 @@ use crate::{
             ArpPacket,
             Operation::{self, Request},
         },
-        arp_cache::ArpCache,
+        arp_cache::{ArpCache, LookupResult},
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
     },
@@ -57,6 +57,10 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         self.ipv4 = Some(ipv4);
     }
 
+    pub fn lookup_arp(&mut self, ip: Ipv4Addr, now: u64) -> LookupResult {
+        self.arp_cache.lookup(ip, now)
+    }
+
     pub fn poll<D: NetDevice>(&mut self, dev: &mut D, now: u64) {
         let mut rx = RxFrame::EMPTY;
         while dev.recv_frame(&mut rx) {
@@ -98,8 +102,8 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         payload_len: usize,
         emit_payload: impl FnOnce(&mut [u8]),
     ) -> Result<(), NetError> {
-        let buffer = [0u8; ETH_MAX_LEN];
-        let mut eth = EthFrame::new_unchecked(buffer);
+        let mut buffer = [0u8; ETH_MAX_LEN];
+        let mut eth = EthFrame::new_unchecked(&mut buffer);
         eth.set_dst_mac(dst);
         eth.set_src_mac(self.mac_addr);
         eth.set_ethertype(ether_type);
@@ -176,7 +180,10 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
             return None;
         }
 
-        if !arp_repr.src_protocol_addr.is_global()
+        if arp_repr.src_protocol_addr.is_unspecified()
+            || arp_repr.src_protocol_addr.is_multicast()
+            || arp_repr.src_protocol_addr.is_broadcast()
+            || arp_repr.src_protocol_addr.is_loopback()
             || arp_repr.src_hardware_addr.is_broadcast()
             || arp_repr.src_hardware_addr.is_multicast()
         {
