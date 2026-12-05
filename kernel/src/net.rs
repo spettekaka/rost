@@ -13,13 +13,11 @@ static NET_IFACE: Mutex<Option<Interface>> = Mutex::new(None);
 struct KernelNetDevice;
 
 impl NetDevice for KernelNetDevice {
-    type Error = NetError;
-
     fn mac(&self) -> MacAddr {
         mac_addr()
     }
 
-    fn send_frame(&mut self, frame: &[u8]) -> Result<(), Self::Error> {
+    fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
         crate::interrupt::free(|| {
             VIRTIO_DEV.with_lock(|dev| {
                 let dev = dev.as_mut().expect("Device not initialized");

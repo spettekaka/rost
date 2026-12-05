@@ -263,13 +263,11 @@ impl VirtIONet {
 }
 
 impl NetDevice for VirtIONet {
-    type Error = NetError;
-
     fn mac(&self) -> MacAddr {
         self.mac
     }
 
-    fn send_frame(&mut self, frame: &[u8]) -> Result<(), Self::Error> {
+    fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
         self.send_frame(frame)
     }
 

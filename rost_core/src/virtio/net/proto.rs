@@ -4,6 +4,7 @@ pub const NET_HDR_SIZE: usize = size_of::<VirtioNetHdr>();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetError {
+    RateLimited,
     AllocFailed,
     NotInitialized,
     FrameTooLarge,

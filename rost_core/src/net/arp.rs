@@ -248,6 +248,11 @@ impl Repr {
             dst_protocol_addr: pkt.dst_protocol_addr(),
         }
     }
+
+    pub fn buffer_len() -> usize {
+        field::TPA.end
+    }
+
     pub fn emit<T: AsRef<[u8]> + AsMut<[u8]>>(&self, pkt: &mut ArpPacket<T>) {
         pkt.set_hardware_type(HardwareType::Ethernet);
         pkt.set_protocol_type(EtherType::Ipv4);

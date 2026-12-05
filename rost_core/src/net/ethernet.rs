@@ -2,6 +2,8 @@ use super::*;
 use crate::net::MacAddr;
 
 pub const ETH_HDR_LEN: usize = 14;
+pub const ETH_MAX_LEN: usize = 1524;
+
 pub struct EthFrame<T: AsRef<[u8]>> {
     bytes: T,
 }
@@ -87,6 +89,10 @@ impl EthRepr {
             src_mac: frame.src_mac(),
             ethertype: frame.ethertype(),
         }
+    }
+
+    pub fn buffer_len() -> usize {
+        ETH_HDR_LEN
     }
 
     pub fn emit<T: AsRef<[u8]> + AsMut<[u8]>>(&self, frame: &mut EthFrame<T>) {
