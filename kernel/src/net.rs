@@ -14,6 +14,8 @@ use rost_core::{
 
 use crate::plic::{self, InterruptId};
 
+const ARP_TTL: u64 = 60_000;
+
 static VIRTIO_DEV: Mutex<Option<VirtIONet>> = Mutex::new(None);
 static NET_IFACE: Mutex<Option<Interface>> = Mutex::new(None);
 
