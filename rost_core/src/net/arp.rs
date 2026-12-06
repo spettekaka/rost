@@ -286,3 +286,139 @@ impl<T: AsRef<[u8]>> core::fmt::Display for ArpPacket<T> {
         write!(f, "{repr}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC_MAC: MacAddr = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    const DST_MAC: MacAddr = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+    const SRC_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+    const DST_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
+
+    #[test]
+    fn test_hardware_type_conversions_and_display() {
+        assert_eq!(HardwareType::from(1), HardwareType::Ethernet);
+        assert_eq!(u16::from(HardwareType::Ethernet), 1);
+        assert_eq!(format!("{}", HardwareType::Ethernet), "Ethernet");
+
+        assert_eq!(HardwareType::from(6), HardwareType::Unknown(6));
+        assert_eq!(u16::from(HardwareType::Unknown(6)), 6);
+        assert_eq!(format!("{}", HardwareType::Unknown(6)), "Unknown(6)");
+    }
+
+    #[test]
+    fn test_operation_conversions_and_display() {
+        assert_eq!(Operation::from(1), Operation::Request);
+        assert_eq!(u16::from(Operation::Request), 1);
+        assert_eq!(format!("{}", Operation::Request), "Request");
+
+        assert_eq!(Operation::from(2), Operation::Reply);
+        assert_eq!(u16::from(Operation::Reply), 2);
+        assert_eq!(format!("{}", Operation::Reply), "Reply");
+
+        assert_eq!(Operation::from(99), Operation::Unknown(99));
+        assert_eq!(u16::from(Operation::Unknown(99)), 99);
+        assert_eq!(format!("{}", Operation::Unknown(99)), "Unknown(99)");
+    }
+
+    #[test]
+    fn test_new_checked_length_validation() {
+        assert_eq!(
+            ArpPacket::new_checked(&[][..]).err(),
+            Some(ParserError::InvalidLength)
+        );
+        assert_eq!(
+            ArpPacket::new_checked(&[0u8; 7][..]).err(),
+            Some(ParserError::InvalidLength)
+        );
+        assert_eq!(
+            ArpPacket::new_checked(&[0u8; 27][..]).err(),
+            Some(ParserError::InvalidLength)
+        );
+
+        assert!(ArpPacket::new_checked(&[0u8; 28][..]).is_ok());
+        assert!(ArpPacket::new_checked(&[0u8; 46][..]).is_ok());
+    }
+
+    #[test]
+    fn test_packet_getters_and_setters() {
+        let mut buf = [0u8; 28];
+        let mut pkt = ArpPacket::new_checked(&mut buf[..]).unwrap();
+
+        pkt.set_hardware_type(HardwareType::Ethernet);
+        pkt.set_protocol_type(EtherType::Ipv4);
+        pkt.set_hardware_len(6);
+        pkt.set_protocol_len(4);
+        pkt.set_operation(Operation::Request);
+        pkt.set_src_hw_addr(SRC_MAC);
+        pkt.set_src_protocol_addr(SRC_IP);
+        pkt.set_dst_hw_addr(DST_MAC);
+        pkt.set_dst_protocol_addr(DST_IP);
+
+        assert_eq!(pkt.hardware_type(), HardwareType::Ethernet);
+        assert_eq!(pkt.protocol_type(), EtherType::Ipv4);
+        assert_eq!(pkt.hardware_len(), 6);
+        assert_eq!(pkt.protocol_len(), 4);
+        assert_eq!(pkt.operation(), Operation::Request);
+        assert_eq!(pkt.src_hw_addr(), SRC_MAC);
+        assert_eq!(pkt.src_protocol_addr(), SRC_IP);
+        assert_eq!(pkt.dst_hw_addr(), DST_MAC);
+        assert_eq!(pkt.dst_protocol_addr(), DST_IP);
+
+        let inner = pkt.into_inner();
+        assert_eq!(inner.len(), 28);
+    }
+
+    #[test]
+    fn test_repr_emit_and_parse_roundtrip() {
+        assert_eq!(Repr::buffer_len(), 28);
+
+        let repr = Repr {
+            operation: Operation::Reply,
+            src_hardware_addr: SRC_MAC,
+            src_protocol_addr: SRC_IP,
+            dst_hardware_addr: DST_MAC,
+            dst_protocol_addr: DST_IP,
+        };
+
+        let mut buf = [0u8; 28];
+        let mut pkt = ArpPacket::new_unchecked(&mut buf[..]);
+        repr.emit(&mut pkt);
+
+        // Verify wire format
+        assert_eq!(&buf[0..2], &[0x00, 0x01]); // HTYPE = Ethernet
+        assert_eq!(&buf[2..4], &[0x08, 0x00]); // PTYPE = IPv4
+        assert_eq!(buf[4], 6); // HLEN
+        assert_eq!(buf[5], 4); // PLEN
+        assert_eq!(&buf[6..8], &[0x00, 0x02]); // OPER = Reply
+        assert_eq!(&buf[8..14], SRC_MAC.as_bytes());
+        assert_eq!(&buf[14..18], &SRC_IP.octets());
+        assert_eq!(&buf[18..24], DST_MAC.as_bytes());
+        assert_eq!(&buf[24..28], &DST_IP.octets());
+
+        let parsed_pkt = ArpPacket::new_checked(&buf[..]).unwrap();
+        let parsed = Repr::parse(&parsed_pkt);
+        assert_eq!(parsed, repr);
+    }
+
+    #[test]
+    fn test_display_repr_and_packet() {
+        let repr = Repr {
+            operation: Operation::Request,
+            src_hardware_addr: SRC_MAC,
+            src_protocol_addr: SRC_IP,
+            dst_hardware_addr: MacAddr::BROADCAST,
+            dst_protocol_addr: DST_IP,
+        };
+
+        let mut buf = [0u8; 28];
+        let mut pkt = ArpPacket::new_unchecked(&mut buf[..]);
+        repr.emit(&mut pkt);
+
+        let expected =
+            "ARP type=Ethernet+IPv4 src=02:00:00:00:00:01/10.0.2.15 tgt=ff:ff:ff:ff:ff:ff/10.0.2.2 op=Request";
+        assert_eq!(format!("{repr}"), expected);
+        assert_eq!(format!("{pkt}"), expected);
+    }
+}

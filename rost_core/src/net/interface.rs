@@ -204,3 +204,300 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    const IFACE_MAC: MacAddr = MacAddr([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    const IFACE_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+    const GW_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
+
+    const PEER_MAC: MacAddr = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x99]);
+    const PEER_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 20);
+    const OTHER_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 99);
+
+    struct MockNetDevice {
+        mac: MacAddr,
+        rx_queue: VecDeque<Vec<u8>>,
+        tx_frames: Vec<Vec<u8>>,
+        send_error: Option<NetError>,
+    }
+
+    impl MockNetDevice {
+        fn new(mac: MacAddr) -> Self {
+            Self {
+                mac,
+                rx_queue: VecDeque::new(),
+                tx_frames: Vec::new(),
+                send_error: None,
+            }
+        }
+
+        fn push_rx(&mut self, frame: Vec<u8>) {
+            self.rx_queue.push_back(frame);
+        }
+    }
+
+    impl NetDevice for MockNetDevice {
+        fn mac(&self) -> MacAddr {
+            self.mac
+        }
+
+        fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
+            if let Some(err) = self.send_error {
+                return Err(err);
+            }
+            self.tx_frames.push(frame.to_vec());
+            Ok(())
+        }
+
+        fn recv_frame(&mut self, dst: &mut RxFrame) -> bool {
+            let Some(frame) = self.rx_queue.pop_front() else {
+                return false;
+            };
+            dst.write_data(&frame).is_ok()
+        }
+    }
+
+    fn make_interface() -> Interface<8> {
+        let cfg = Ipv4Config {
+            addr: IFACE_IP,
+            netmask: 24,
+            gw: Some(GW_IP),
+        };
+        Interface::new(IFACE_MAC, Some(cfg), 10_000)
+    }
+
+    fn build_arp_eth_frame(dst_mac: MacAddr, src_mac: MacAddr, repr: arp::Repr) -> Vec<u8> {
+        let mut buf = vec![0u8; ETH_HDR_LEN + arp::Repr::buffer_len()];
+        let mut eth = EthFrame::new_unchecked(&mut buf[..]);
+        eth.set_dst_mac(dst_mac);
+        eth.set_src_mac(src_mac);
+        eth.set_ethertype(EtherType::Arp);
+        let mut pkt = ArpPacket::new_unchecked(eth.payload_mut());
+        repr.emit(&mut pkt);
+        buf
+    }
+
+    #[test]
+    fn test_interface_accessors_and_configuration() {
+        let mut iface = Interface::<8>::new(IFACE_MAC, None, 10_000);
+        assert_eq!(iface.hw_addr(), IFACE_MAC);
+        assert_eq!(iface.ipv4_addr(), None);
+        assert_eq!(iface.ipv4_default_gw(), None);
+
+        iface.configure_ipv4(Ipv4Config {
+            addr: IFACE_IP,
+            netmask: 24,
+            gw: Some(GW_IP),
+        });
+        assert_eq!(iface.ipv4_addr(), Some((IFACE_IP, 24)));
+        assert_eq!(iface.ipv4_default_gw(), Some(GW_IP));
+
+        iface.add_static_hw_addr(PEER_MAC, PEER_IP, 100);
+        assert_eq!(iface.lookup_arp(PEER_IP, 100), LookupResult::Hit(PEER_MAC));
+    }
+
+    #[test]
+    fn test_send_arp_request_and_rate_limiting() {
+        let mut iface = make_interface();
+        let mut dev = MockNetDevice::new(IFACE_MAC);
+
+        assert!(iface.send_arp_request(&mut dev, PEER_IP, 100).is_ok());
+        assert_eq!(iface.lookup_arp(PEER_IP, 100), LookupResult::Pending);
+        assert_eq!(dev.tx_frames.len(), 1);
+
+        let eth = EthFrame::new_checked(dev.tx_frames[0].as_slice()).unwrap();
+        assert_eq!(eth.dst_mac(), MacAddr::BROADCAST);
+        assert_eq!(eth.src_mac(), IFACE_MAC);
+        assert_eq!(eth.ethertype(), EtherType::Arp);
+
+        let arp_pkt = ArpPacket::new_checked(eth.payload()).unwrap();
+        let repr = arp::Repr::parse(&arp_pkt);
+        assert_eq!(
+            repr,
+            arp::Repr {
+                operation: Operation::Request,
+                src_hardware_addr: IFACE_MAC,
+                src_protocol_addr: IFACE_IP,
+                dst_hardware_addr: MacAddr::BROADCAST,
+                dst_protocol_addr: PEER_IP,
+            }
+        );
+
+        // Second request while pending is rate-limited
+        assert_eq!(
+            iface.send_arp_request(&mut dev, PEER_IP, 200),
+            Err(NetError::RateLimited)
+        );
+        assert_eq!(dev.tx_frames.len(), 1);
+    }
+
+    #[test]
+    fn test_send_arp_request_propagates_device_error() {
+        let mut iface = make_interface();
+        let mut dev = MockNetDevice::new(IFACE_MAC);
+        dev.send_error = Some(NetError::NoFreeBuffers);
+
+        assert_eq!(
+            iface.send_arp_request(&mut dev, PEER_IP, 100),
+            Err(NetError::NoFreeBuffers)
+        );
+    }
+
+    #[test]
+    fn test_process_arp_request_and_reply() {
+        let mut iface = make_interface();
+
+        // ARP Request for our IP -> caches sender & returns Reply
+        let req = arp::Repr {
+            operation: Operation::Request,
+            src_hardware_addr: PEER_MAC,
+            src_protocol_addr: PEER_IP,
+            dst_hardware_addr: MacAddr::EMPTY,
+            dst_protocol_addr: IFACE_IP,
+        };
+        let frame_bytes = build_arp_eth_frame(MacAddr::BROADCAST, PEER_MAC, req);
+        let eth = EthFrame::new_checked(frame_bytes.as_slice()).unwrap();
+
+        let reply = iface.process_arp(&eth, 100);
+        assert_eq!(
+            reply,
+            Some(arp::Repr {
+                operation: Operation::Reply,
+                src_hardware_addr: IFACE_MAC,
+                src_protocol_addr: IFACE_IP,
+                dst_hardware_addr: PEER_MAC,
+                dst_protocol_addr: PEER_IP,
+            })
+        );
+        assert_eq!(iface.lookup_arp(PEER_IP, 100), LookupResult::Hit(PEER_MAC));
+
+        // ARP Reply for our IP -> caches sender & returns None
+        let gw_mac = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        let rep = arp::Repr {
+            operation: Operation::Reply,
+            src_hardware_addr: gw_mac,
+            src_protocol_addr: GW_IP,
+            dst_hardware_addr: IFACE_MAC,
+            dst_protocol_addr: IFACE_IP,
+        };
+        let reply_bytes = build_arp_eth_frame(IFACE_MAC, gw_mac, rep);
+        let reply_eth = EthFrame::new_checked(reply_bytes.as_slice()).unwrap();
+
+        assert_eq!(iface.process_arp(&reply_eth, 200), None);
+        assert_eq!(iface.lookup_arp(GW_IP, 200), LookupResult::Hit(gw_mac));
+    }
+
+    #[test]
+    fn test_process_arp_ignores_invalid_or_untargeted_packets() {
+        let mut iface = make_interface();
+
+        let cases = [
+            // Targeted at another IP
+            arp::Repr {
+                operation: Operation::Request,
+                src_hardware_addr: PEER_MAC,
+                src_protocol_addr: PEER_IP,
+                dst_hardware_addr: MacAddr::EMPTY,
+                dst_protocol_addr: OTHER_IP,
+            },
+            // Unknown operation
+            arp::Repr {
+                operation: Operation::Unknown(9),
+                src_hardware_addr: PEER_MAC,
+                src_protocol_addr: PEER_IP,
+                dst_hardware_addr: MacAddr::EMPTY,
+                dst_protocol_addr: IFACE_IP,
+            },
+            // Invalid sender IP (unspecified)
+            arp::Repr {
+                operation: Operation::Request,
+                src_hardware_addr: PEER_MAC,
+                src_protocol_addr: Ipv4Addr::UNSPECIFIED,
+                dst_hardware_addr: MacAddr::EMPTY,
+                dst_protocol_addr: IFACE_IP,
+            },
+            // Invalid sender MAC (broadcast)
+            arp::Repr {
+                operation: Operation::Request,
+                src_hardware_addr: MacAddr::BROADCAST,
+                src_protocol_addr: PEER_IP,
+                dst_hardware_addr: MacAddr::EMPTY,
+                dst_protocol_addr: IFACE_IP,
+            },
+            // Invalid sender MAC (multicast)
+            arp::Repr {
+                operation: Operation::Request,
+                src_hardware_addr: MacAddr([0x01, 0x00, 0x5e, 0x00, 0x00, 0x01]),
+                src_protocol_addr: PEER_IP,
+                dst_hardware_addr: MacAddr::EMPTY,
+                dst_protocol_addr: IFACE_IP,
+            },
+        ];
+
+        for repr in cases {
+            let bytes = build_arp_eth_frame(MacAddr::BROADCAST, PEER_MAC, repr);
+            let eth = EthFrame::new_checked(bytes.as_slice()).unwrap();
+            assert_eq!(iface.process_arp(&eth, 100), None);
+        }
+        assert_eq!(iface.lookup_arp(PEER_IP, 100), LookupResult::Miss);
+
+        // Truncated ARP payload
+        let mut short_buf = vec![0u8; ETH_HDR_LEN + 10];
+        let mut eth = EthFrame::new_unchecked(&mut short_buf[..]);
+        eth.set_ethertype(EtherType::Arp);
+        let eth_ref = EthFrame::new_checked(short_buf.as_slice()).unwrap();
+        assert_eq!(iface.process_arp(&eth_ref, 100), None);
+    }
+
+    #[test]
+    fn test_poll_handles_arp_request_and_ignores_malformed_frames() {
+        let mut iface = make_interface();
+        let mut dev = MockNetDevice::new(IFACE_MAC);
+
+        // 1. Malformed Ethernet frame (< 14 bytes)
+        dev.push_rx(vec![0u8; 5]);
+
+        // 2. Unknown EtherType
+        let mut unknown = vec![0u8; ETH_HDR_LEN + 4];
+        let mut eth = EthFrame::new_unchecked(&mut unknown[..]);
+        eth.set_ethertype(EtherType::Unknown(0x1234));
+        dev.push_rx(unknown);
+
+        // 3. Valid ARP Request
+        let req = arp::Repr {
+            operation: Operation::Request,
+            src_hardware_addr: PEER_MAC,
+            src_protocol_addr: PEER_IP,
+            dst_hardware_addr: MacAddr::EMPTY,
+            dst_protocol_addr: IFACE_IP,
+        };
+        dev.push_rx(build_arp_eth_frame(MacAddr::BROADCAST, PEER_MAC, req));
+
+        iface.poll(&mut dev, 500);
+
+        // Only the ARP Request should produce a TX reply
+        assert_eq!(dev.tx_frames.len(), 1);
+        assert_eq!(iface.lookup_arp(PEER_IP, 500), LookupResult::Hit(PEER_MAC));
+
+        let tx_eth = EthFrame::new_checked(dev.tx_frames[0].as_slice()).unwrap();
+        assert_eq!(tx_eth.dst_mac(), PEER_MAC);
+        assert_eq!(tx_eth.src_mac(), IFACE_MAC);
+        assert_eq!(tx_eth.ethertype(), EtherType::Arp);
+
+        let tx_arp = ArpPacket::new_checked(tx_eth.payload()).unwrap();
+        assert_eq!(
+            arp::Repr::parse(&tx_arp),
+            arp::Repr {
+                operation: Operation::Reply,
+                src_hardware_addr: IFACE_MAC,
+                src_protocol_addr: IFACE_IP,
+                dst_hardware_addr: PEER_MAC,
+                dst_protocol_addr: PEER_IP,
+            }
+        );
+    }
+}
