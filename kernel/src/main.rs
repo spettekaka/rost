@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+use core::net::Ipv4Addr;
+
 use kernel::boot;
 use kernel::net;
 
@@ -8,6 +10,7 @@ use rost_core::arch;
 
 use riscv::register::*;
 use riscv_rt::entry;
+use rost_core::net::interface::Ipv4Config;
 
 /// Initiates the kernel
 ///
@@ -34,6 +37,13 @@ unsafe fn kmain() -> ! {
         boot::release_secondary_harts();
 
         log::info!("Network interface MAC address: {}", net::mac_addr());
+
+        // TODO: Replace once DHCP is implemented
+        net::configure_ipv4(Ipv4Config {
+            addr: Ipv4Addr::new(10, 0, 2, 25),
+            netmask: 24,
+            gw: Some(Ipv4Addr::new(10, 0, 2, 2)),
+        });
 
         loop {
             net::poll();
