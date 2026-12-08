@@ -10,6 +10,9 @@ pub enum NetError {
     FrameTooLarge,
     Queue(QueueError),
     NoFreeBuffers,
+    MalforedPacket,
+    InvalidChecksum,
+    InvalidLength,
 }
 
 #[repr(C)]

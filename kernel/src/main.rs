@@ -43,7 +43,8 @@ unsafe fn kmain() -> ! {
             addr: Ipv4Addr::new(10, 0, 2, 25),
             netmask: 24,
             gw: Some(Ipv4Addr::new(10, 0, 2, 2)),
-        });
+        })
+        .expect("Failed to set IPv4 configuration");
 
         loop {
             net::poll();
