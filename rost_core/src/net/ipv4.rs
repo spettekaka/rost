@@ -1,7 +1,6 @@
 use core::net::Ipv4Addr;
 
 use super::*;
-use crate::virtio::net::proto::NetError;
 
 const IP_DF: u16 = 0x4000;
 pub const IPV4_HDR_LEN: usize = 20;
@@ -30,26 +29,26 @@ impl<T: AsRef<[u8]>> Ipv4Packet<T> {
         Self { bytes }
     }
 
-    pub fn new_checked(bytes: T) -> Result<Self, NetError> {
+    pub fn new_checked(bytes: T) -> Result<Self, ParserError> {
         let pkt = Self::new_unchecked(bytes);
         pkt.check_len()?;
         Ok(pkt)
     }
 
-    fn check_len(&self) -> Result<(), NetError> {
+    fn check_len(&self) -> Result<(), ParserError> {
         let len = self.bytes.as_ref().len();
 
         if len < field::DST_ADDR.end {
-            return Err(NetError::InvalidLength);
+            return Err(ParserError::InvalidLength);
         }
         if len < self.header_len() as usize {
-            return Err(NetError::InvalidLength);
+            return Err(ParserError::InvalidLength);
         }
         if (len as u16) < self.total_length() {
-            return Err(NetError::InvalidLength);
+            return Err(ParserError::InvalidLength);
         }
         if self.header_len() as u16 > self.total_length() {
-            return Err(NetError::InvalidLength);
+            return Err(ParserError::InvalidLength);
         }
 
         Ok(())
@@ -244,13 +243,13 @@ impl Repr {
         field::DST_ADDR.end
     }
 
-    pub fn parse<T: AsRef<[u8]>>(pkt: &Ipv4Packet<T>) -> Result<Self, NetError> {
+    pub fn parse<T: AsRef<[u8]>>(pkt: &Ipv4Packet<T>) -> Result<Self, ParserError> {
         if pkt.version() != 4 {
-            return Err(NetError::MalforedPacket);
+            return Err(ParserError::Malformed);
         }
 
         if !pkt.verify_checksum() {
-            return Err(NetError::InvalidChecksum);
+            return Err(ParserError::InvalidChecksum);
         }
 
         let ttl = pkt.ttl();

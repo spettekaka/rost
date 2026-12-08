@@ -3,13 +3,13 @@ use core::net::Ipv4Addr;
 use rost_core::{
     consts::ARP_TTL_MS,
     net::{
-        MacAddr,
+        MacAddr, NetError,
         arp_cache::LookupResult,
         device::NetDevice,
         interface::{Interface, Ipv4Config},
     },
     sync::spinlock::Mutex,
-    virtio::net::{VirtIONet, frame::RxFrame, proto::NetError},
+    virtio::net::{VirtIONet, frame::RxFrame},
 };
 
 use crate::plic::{self, InterruptId};
@@ -28,7 +28,7 @@ impl NetDevice for KernelNetDevice {
         crate::interrupt::free(|| {
             VIRTIO_DEV.with_lock(|dev| {
                 let dev = dev.as_mut().expect("Device not initialized");
-                dev.send_frame(frame)
+                dev.send_frame(frame).map_err(Into::into)
             })
         })
     }

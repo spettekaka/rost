@@ -2,14 +2,14 @@ use zeroize::Zeroize;
 
 use crate::consts::PAGE_SIZE;
 use crate::dma::DmaAllocator;
-use crate::net::MacAddr;
+use crate::net::{MacAddr, NetError};
 use crate::net::device::NetDevice;
 use crate::virtio::DeviceStatus;
 use crate::virtio::common::{QUEUE_SIZE, VirtioQueueLayout};
 use crate::virtio::device::network::{Features, RegisterOffset};
 use crate::virtio::net::frame::{MAX_RX_FRAMES, RxFrame, RxRing};
 use crate::virtio::net::pool::PacketPool;
-use crate::virtio::net::proto::{NET_HDR_SIZE, NetError};
+use crate::virtio::net::proto::{NET_HDR_SIZE, VirtioNetError};
 use crate::virtio::queue::{QueueElement, VirtioQueue};
 use crate::virtio::virtio_mmio::LegacyMmioTransport;
 
@@ -59,9 +59,9 @@ impl VirtIONet {
         }
     }
 
-    fn populate_rx(&mut self) -> Result<bool, NetError> {
-        let rx_q = self.rx_queue.as_mut().ok_or(NetError::NotInitialized)?;
-        let pool = self.rx_pool.as_mut().ok_or(NetError::NotInitialized)?;
+    fn populate_rx(&mut self) -> Result<bool, VirtioNetError> {
+        let rx_q = self.rx_queue.as_mut().ok_or(VirtioNetError::NotInitialized)?;
+        let pool = self.rx_pool.as_mut().ok_or(VirtioNetError::NotInitialized)?;
 
         let mut pushed = false;
 
@@ -77,7 +77,7 @@ impl VirtIONet {
                 }
                 Err(e) => {
                     pool.free_slots.push(slot);
-                    return Err(NetError::Queue(e));
+                    return Err(VirtioNetError::Queue(e));
                 }
             }
         }
@@ -85,7 +85,7 @@ impl VirtIONet {
         Ok(pushed)
     }
 
-    fn setup_rx(&mut self, alloc: &mut impl DmaAllocator) -> Result<bool, NetError> {
+    fn setup_rx(&mut self, alloc: &mut impl DmaAllocator) -> Result<bool, VirtioNetError> {
         let rx_max = self.mmio.max_queue_size(RX_QUEUE);
         let rx_queue_size = (QUEUE_SIZE as u32).min(rx_max);
 
@@ -95,10 +95,10 @@ impl VirtIONet {
         let rx_layout = VirtioQueueLayout::new(rx_queue_size as usize, PAGE_SIZE, PAGE_SIZE);
         let dma_buffer_rx = alloc
             .alloc_pages(rx_layout.pages(PAGE_SIZE))
-            .ok_or(NetError::AllocFailed)?;
+            .ok_or(VirtioNetError::AllocFailed)?;
         let rx_queue = match VirtioQueue::new(rx_queue_size as u16, dma_buffer_rx) {
             Ok(q) => q,
-            Err(e) => return Err(NetError::Queue(e)),
+            Err(e) => return Err(VirtioNetError::Queue(e)),
         };
         self.mmio
             .setup_queue(RX_QUEUE, rx_queue_size, rx_queue.phy_addr());
@@ -107,7 +107,7 @@ impl VirtIONet {
         self.populate_rx()
     }
 
-    fn setup_tx(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), NetError> {
+    fn setup_tx(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), VirtioNetError> {
         let tx_max = self.mmio.max_queue_size(TX_QUEUE);
         let tx_queue_size = (QUEUE_SIZE as u32).min(tx_max);
 
@@ -117,10 +117,10 @@ impl VirtIONet {
         let tx_layout = VirtioQueueLayout::new(tx_queue_size as usize, PAGE_SIZE, PAGE_SIZE);
         let dma_buffer_tx = alloc
             .alloc_pages(tx_layout.pages(PAGE_SIZE))
-            .ok_or(NetError::AllocFailed)?;
+            .ok_or(VirtioNetError::AllocFailed)?;
         let tx_queue = match VirtioQueue::new(tx_queue_size as u16, dma_buffer_tx) {
             Ok(q) => q,
-            Err(e) => return Err(NetError::Queue(e)),
+            Err(e) => return Err(VirtioNetError::Queue(e)),
         };
         self.mmio
             .setup_queue(TX_QUEUE, tx_queue_size, tx_queue.phy_addr());
@@ -157,7 +157,7 @@ impl VirtIONet {
         self.frames.pop(frame)
     }
 
-    pub fn init(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), NetError> {
+    pub fn init(&mut self, alloc: &mut impl DmaAllocator) -> Result<(), VirtioNetError> {
         // Reset
         self.mmio.reset();
 
@@ -190,9 +190,9 @@ impl VirtIONet {
         Ok(())
     }
 
-    pub fn reclaim_tx(&mut self) -> Result<(), NetError> {
-        let tx_q = self.tx_queue.as_mut().ok_or(NetError::NotInitialized)?;
-        let tx_p = self.tx_pool.as_mut().ok_or(NetError::NotInitialized)?;
+    pub fn reclaim_tx(&mut self) -> Result<(), VirtioNetError> {
+        let tx_q = self.tx_queue.as_mut().ok_or(VirtioNetError::NotInitialized)?;
+        let tx_p = self.tx_pool.as_mut().ok_or(VirtioNetError::NotInitialized)?;
 
         while let Some(head) = tx_q.pop_used() {
             if let Some(slot) = tx_p.desc_to_slot[head.index as usize].take() {
@@ -202,19 +202,19 @@ impl VirtIONet {
         Ok(())
     }
 
-    pub fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
+    pub fn send_frame(&mut self, frame: &[u8]) -> Result<(), VirtioNetError> {
         self.reclaim_tx()?;
 
         if frame.len() > MAX_FRAME_BYTES {
-            return Err(NetError::FrameTooLarge);
+            return Err(VirtioNetError::FrameTooLarge);
         }
 
         if NET_HDR_SIZE + frame.len() > PKT_BUF_SIZE {
-            return Err(NetError::FrameTooLarge);
+            return Err(VirtioNetError::FrameTooLarge);
         }
 
-        let tx_p = self.tx_pool.as_mut().ok_or(NetError::NotInitialized)?;
-        let slot = tx_p.free_slots.pop().ok_or(NetError::NoFreeBuffers)?;
+        let tx_p = self.tx_pool.as_mut().ok_or(VirtioNetError::NotInitialized)?;
+        let slot = tx_p.free_slots.pop().ok_or(VirtioNetError::NoFreeBuffers)?;
 
         tx_p.slot_mut(slot)[..NET_HDR_SIZE].zeroize();
         tx_p.slot_mut(slot)[NET_HDR_SIZE..NET_HDR_SIZE + frame.len()].copy_from_slice(frame);
@@ -225,10 +225,10 @@ impl VirtIONet {
             write: false,
         };
 
-        let tx_q = self.tx_queue.as_mut().ok_or(NetError::NotInitialized)?;
+        let tx_q = self.tx_queue.as_mut().ok_or(VirtioNetError::NotInitialized)?;
         let head = match tx_q.push(&[entry]) {
             Ok(head) => head,
-            Err(e) => return Err(NetError::Queue(e)),
+            Err(e) => return Err(VirtioNetError::Queue(e)),
         };
 
         tx_p.desc_to_slot[head as usize] = Some(slot);
@@ -237,7 +237,7 @@ impl VirtIONet {
         Ok(())
     }
 
-    pub fn handle_interrupt(&mut self) -> Result<(), NetError> {
+    pub fn handle_interrupt(&mut self) -> Result<(), VirtioNetError> {
         self.ack_interrupt();
         self.reclaim_tx()
     }
@@ -268,7 +268,7 @@ impl NetDevice for VirtIONet {
     }
 
     fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {
-        self.send_frame(frame)
+        self.send_frame(frame).map_err(Into::into)
     }
 
     fn recv_frame(&mut self, dst: &mut RxFrame) -> bool {

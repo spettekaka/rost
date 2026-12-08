@@ -6,7 +6,7 @@ use core::ops::{Deref, DerefMut};
 
 use crate::virtio::{
     common::QUEUE_SIZE,
-    net::{PKT_BUF_SIZE, proto::NetError},
+    net::{PKT_BUF_SIZE, proto::VirtioNetError},
 };
 
 pub const MAX_RX_FRAMES: usize = 4 * QUEUE_SIZE;
@@ -56,16 +56,16 @@ impl RxFrame {
         len: 0,
     };
 
-    pub fn write_data(&mut self, data: &[u8]) -> Result<(), NetError> {
+    pub fn write_data(&mut self, data: &[u8]) -> Result<(), VirtioNetError> {
         if data.len() > PKT_BUF_SIZE {
-            return Err(NetError::FrameTooLarge);
+            return Err(VirtioNetError::FrameTooLarge);
         }
         self.data[..data.len()].copy_from_slice(data);
         self.len = data.len() as u16;
         Ok(())
     }
 
-    pub fn from(data: &[u8]) -> Result<Self, NetError> {
+    pub fn from(data: &[u8]) -> Result<Self, VirtioNetError> {
         let mut frame = Self::EMPTY;
         frame.write_data(data)?;
         Ok(frame)
@@ -98,7 +98,7 @@ impl RxRing {
         }
     }
 
-    pub fn push(&mut self, src: &[u8]) -> Result<bool, NetError> {
+    pub fn push(&mut self, src: &[u8]) -> Result<bool, VirtioNetError> {
         if self.len == self.capacity {
             return Ok(false);
         }

@@ -1,4 +1,4 @@
-use crate::virtio::net::{frame::RxFrame, proto::NetError};
+use crate::virtio::net::frame::RxFrame;
 
 use super::*;
 

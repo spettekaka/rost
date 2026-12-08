@@ -1,18 +1,26 @@
+use crate::net::NetError;
 use crate::virtio::queue::QueueError;
 
 pub const NET_HDR_SIZE: usize = size_of::<VirtioNetHdr>();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetError {
-    RateLimited,
+pub enum VirtioNetError {
     AllocFailed,
     NotInitialized,
     FrameTooLarge,
     Queue(QueueError),
     NoFreeBuffers,
-    MalforedPacket,
-    InvalidChecksum,
-    InvalidLength,
+}
+
+impl From<VirtioNetError> for NetError {
+    fn from(err: VirtioNetError) -> Self {
+        match err {
+            VirtioNetError::NotInitialized => Self::NotInitialized,
+            VirtioNetError::FrameTooLarge => Self::FrameTooLarge,
+            VirtioNetError::NoFreeBuffers => Self::NoFreeBuffers,
+            VirtioNetError::AllocFailed | VirtioNetError::Queue(_) => Self::DeviceError,
+        }
+    }
 }
 
 #[repr(C)]

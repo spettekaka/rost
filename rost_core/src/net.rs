@@ -7,11 +7,28 @@ pub mod ethernet;
 pub mod interface;
 pub mod ipv4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserError {
     Malformed,
     InvalidLength,
+    InvalidChecksum,
     UnknownValue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetError {
+    NotInitialized,
+    FrameTooLarge,
+    NoFreeBuffers,
+    RateLimited,
+    DeviceError,
+    Parse(ParserError),
+}
+
+impl From<ParserError> for NetError {
+    fn from(err: ParserError) -> Self {
+        Self::Parse(err)
+    }
 }
 
 #[repr(u16)]

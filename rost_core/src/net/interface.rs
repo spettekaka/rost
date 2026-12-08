@@ -10,7 +10,7 @@ use crate::{
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
     },
-    virtio::net::{frame::RxFrame, proto::NetError},
+    virtio::net::frame::RxFrame,
 };
 
 use super::*;
