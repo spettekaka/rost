@@ -40,8 +40,10 @@ impl<T: AsRef<[u8]>> EthFrame<T> {
         let val = u16::from_be_bytes([self.bytes.as_ref()[12], self.bytes.as_ref()[13]]);
         EtherType::from(val)
     }
+}
 
-    pub fn payload(&self) -> &[u8] {
+impl<'a, T: AsRef<[u8]> + ?Sized> EthFrame<&'a T> {
+    pub fn payload(&self) -> &'a [u8] {
         &self.bytes.as_ref()[ETH_HDR_LEN..]
     }
 }

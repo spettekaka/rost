@@ -9,11 +9,16 @@ use crate::{
         arp_cache::{ArpCache, LookupResult},
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
+        icmp::IcmpPacket,
     },
     virtio::net::frame::RxFrame,
 };
 
 use super::*;
+
+pub enum IpPayload<'a> {
+    Icmpv4(icmp::Repr<'a>),
+}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Ipv4Config {
@@ -88,7 +93,13 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                     }
                 }
             }
-            EtherType::Ipv4 => todo!(),
+            EtherType::Ipv4 => {
+                if let Some((hdr, payload)) = self.process_ipv4(&eth_frame, now) {
+                    if let Err(e) = self.dispatch_ipv4(dev, &hdr, &payload, now) {
+                        log::error!("Failed to send IPv4 packet: {:?}", e);
+                    }
+                }
+            }
             EtherType::Ipv6 => todo!(),
             EtherType::Unknown(val) => log::warn!("Unknown ethernet frame received {:x}", val),
         }
@@ -202,6 +213,112 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         }
 
         None
+    }
+
+    pub fn process_ipv4<'a>(
+        &mut self,
+        frame: &EthFrame<&'a [u8]>,
+        _now: u64,
+    ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
+        let ip_pkt = ipv4::Ipv4Packet::new_checked(frame.payload()).ok()?;
+        let ip_repr = ipv4::Repr::parse(&ip_pkt).ok()?;
+
+        let ip = self.ipv4_addr()?;
+        if ip.0 != ip_pkt.dst_addr() {
+            return None;
+        }
+
+        if ip_pkt.src_addr().is_multicast()
+            || ip_pkt.src_addr().is_loopback()
+            || ip_pkt.src_addr().is_broadcast()
+            || ip_pkt.src_addr().is_unspecified()
+        {
+            return None;
+        }
+
+        // TODO check if local, to update arp cache
+
+        match ip_pkt.next_header() {
+            1 => self.process_icmpv4(&ip_repr, ip_pkt.payload()),
+            val => {
+                log::error!("ipv4: Invalid next header: {}", val);
+                return None;
+            }
+        }
+    }
+
+    fn process_icmpv4<'a>(
+        &mut self,
+        ip: &ipv4::Repr,
+        payload: &'a [u8],
+    ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
+        let icmp_pkt = icmp::IcmpPacket::new_checked(payload).ok()?;
+        let icmp_repr = icmp::Repr::parse(&icmp_pkt).ok()?;
+
+        match icmp_repr {
+            icmp::Repr::EchoReply { .. } => {
+                log::debug!("{}", icmp_repr);
+                return None;
+            }
+            icmp::Repr::EchoRequest {
+                ident,
+                seq_no,
+                data,
+            } => {
+                let reply = icmp::Repr::EchoReply {
+                    ident,
+                    seq_no,
+                    data,
+                };
+                let ip_reply = ipv4::Repr {
+                    ttl: 64,
+                    next_hdr: 1,
+                    len: reply.buffer_len() as u16,
+                    src_addr: ip.dst_addr,
+                    dst_addr: ip.src_addr,
+                };
+                Some((ip_reply, IpPayload::Icmpv4(reply)))
+            }
+        }
+    }
+
+    fn dispatch_ipv4<D: NetDevice>(
+        &mut self,
+        dev: &mut D,
+        ip_repr: &ipv4::Repr,
+        payload: &'_ IpPayload,
+        now: u64,
+    ) -> Result<(), NetError> {
+        // TODO: Proper routing
+        let next_hop = self.ipv4_default_gw().ok_or(NetError::NotInitialized)?;
+
+        let dst_mac = match self.arp_cache.lookup(next_hop, now) {
+            LookupResult::Miss => {
+                return self.send_arp_request(dev, next_hop, now);
+            }
+            LookupResult::Pending => return Ok(()),
+            LookupResult::Hit(dst_mac) => dst_mac,
+        };
+
+        let paylod_len = match payload {
+            IpPayload::Icmpv4(repr) => repr.buffer_len(),
+        };
+        let ip_len = ip_repr.buffer_len() + paylod_len;
+
+        if ETH_HDR_LEN + ip_len > ETH_MAX_LEN {
+            return Err(NetError::FrameTooLarge);
+        }
+
+        self.dispatch_frame(dst_mac, EtherType::Ipv4, dev, ip_len, |buffer| {
+            let mut ip_pkt = ipv4::Ipv4Packet::new_unchecked(buffer);
+            ip_repr.emit(&mut ip_pkt);
+            match payload {
+                IpPayload::Icmpv4(icmp_repr) => {
+                    let mut icmp_pkt = IcmpPacket::new_unchecked(ip_pkt.payload_mut());
+                    icmp_repr.emit(&mut icmp_pkt);
+                }
+            }
+        })
     }
 }
 

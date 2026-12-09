@@ -1,5 +1,3 @@
-use log::warn;
-
 use super::*;
 
 #[repr(u8)]

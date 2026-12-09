@@ -160,6 +160,13 @@ impl<T: AsRef<[u8]>> Ipv4Packet<T> {
     }
 }
 
+impl<'a, T: AsRef<[u8]> + ?Sized> Ipv4Packet<&'a T> {
+    pub fn payload(&self) -> &'a [u8] {
+        let range = self.header_len() as usize..self.total_length() as usize;
+        &self.bytes.as_ref()[range]
+    }
+}
+
 impl<T: AsRef<[u8]> + AsMut<[u8]>> Ipv4Packet<T> {
     pub fn set_version(&mut self, ver: u8) {
         let data = self.bytes.as_mut();
