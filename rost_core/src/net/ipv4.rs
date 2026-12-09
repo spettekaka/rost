@@ -212,7 +212,7 @@ impl<T: AsRef<[u8]> + AsMut<[u8]>> Ipv4Packet<T> {
 
     pub fn set_ipv4_checksum(&mut self) {
         let checksum = self.calc_checksum();
-        self.bytes.as_mut()[10..12].copy_from_slice(&checksum.to_be_bytes());
+        self.bytes.as_mut()[field::CHECKSUM].copy_from_slice(&checksum.to_be_bytes());
     }
 
     pub fn payload_mut(&mut self) -> &mut [u8] {

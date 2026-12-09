@@ -4,6 +4,7 @@ pub mod arp;
 pub mod arp_cache;
 pub mod device;
 pub mod ethernet;
+pub mod icmp;
 pub mod interface;
 pub mod ipv4;
 
