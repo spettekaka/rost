@@ -10,6 +10,7 @@ use crate::{
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
         icmp::IcmpPacket,
+        socket::{Socket, SocketSet},
     },
     virtio::net::frame::RxFrame,
 };
@@ -18,6 +19,7 @@ use super::*;
 
 pub enum IpPayload<'a> {
     Icmpv4(icmp::Repr<'a>),
+    Raw(&'a [u8]),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -66,15 +68,35 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         self.arp_cache.lookup(ip, now)
     }
 
-    pub fn poll<D: NetDevice>(&mut self, dev: &mut D, now: u64) {
+    pub fn poll<D: NetDevice>(&mut self, dev: &mut D, sockets: &mut SocketSet, now: u64) {
         let mut rx = RxFrame::EMPTY;
         while dev.recv_frame(&mut rx) {
             log::debug!("RX {} bytes: {:02x?}", rx.len(), rx.as_slice());
-            self.handle_frame(rx.as_slice(), dev, now);
+            self.handle_frame(rx.as_slice(), dev, sockets, now);
+        }
+
+        self.dispatch_sockets(dev, sockets, now);
+    }
+
+    fn dispatch_sockets<D: NetDevice>(&mut self, dev: &mut D, sockets: &mut SocketSet, now: u64) {
+        let Some((src_addr, _)) = self.ipv4_addr() else {
+            return;
+        };
+
+        for socket in sockets.iter_mut() {
+            socket.dispatch(src_addr, |ip_repr, payload| {
+                self.dispatch_ipv4(dev, &ip_repr, &payload, now)
+            });
         }
     }
 
-    pub fn handle_frame<D: NetDevice>(&mut self, frame: &[u8], dev: &mut D, now: u64) {
+    pub fn handle_frame<D: NetDevice>(
+        &mut self,
+        frame: &[u8],
+        dev: &mut D,
+        sockets: &mut SocketSet,
+        now: u64,
+    ) {
         let eth_frame = match EthFrame::new_checked(frame) {
             Ok(frame) => frame,
             Err(_) => {
@@ -94,7 +116,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                 }
             }
             EtherType::Ipv4 => {
-                if let Some((hdr, payload)) = self.process_ipv4(&eth_frame, now) {
+                if let Some((hdr, payload)) = self.process_ipv4(&eth_frame, sockets, now) {
                     if let Err(e) = self.dispatch_ipv4(dev, &hdr, &payload, now) {
                         log::error!("Failed to send IPv4 packet: {:?}", e);
                     }
@@ -218,6 +240,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
     pub fn process_ipv4<'a>(
         &mut self,
         frame: &EthFrame<&'a [u8]>,
+        sockets: &mut SocketSet,
         _now: u64,
     ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
         let ip_pkt = ipv4::Ipv4Packet::new_checked(frame.payload()).ok()?;
@@ -239,7 +262,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         // TODO check if local, to update arp cache
 
         match ip_pkt.next_header() {
-            1 => self.process_icmpv4(&ip_repr, ip_pkt.payload()),
+            1 => self.process_icmpv4(sockets, &ip_repr, ip_pkt.payload()),
             val => {
                 log::error!("ipv4: Invalid next header: {}", val);
                 return None;
@@ -249,15 +272,24 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
     fn process_icmpv4<'a>(
         &mut self,
+        sockets: &mut SocketSet,
         ip: &ipv4::Repr,
         payload: &'a [u8],
     ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
         let icmp_pkt = icmp::IcmpPacket::new_checked(payload).ok()?;
-        let icmp_repr = icmp::Repr::parse(&icmp_pkt).ok()?;
+        let mut icmp_repr = icmp::Repr::parse(&icmp_pkt).ok()?;
 
         match icmp_repr {
             icmp::Repr::EchoReply { .. } => {
-                log::debug!("{}", icmp_repr);
+                if let Some(socket) = sockets
+                    .iter_mut()
+                    .filter_map(|s| match s {
+                        Socket::Icmp(icmp) => Some(icmp),
+                    })
+                    .find(|s| s.accepts(&mut icmp_repr))
+                {
+                    socket.process(ip, payload);
+                }
                 return None;
             }
             icmp::Repr::EchoRequest {
@@ -294,7 +326,8 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
         let dst_mac = match self.arp_cache.lookup(next_hop, now) {
             LookupResult::Miss => {
-                return self.send_arp_request(dev, next_hop, now);
+                self.send_arp_request(dev, next_hop, now)?;
+                return Err(NetError::WouldBlock);
             }
             LookupResult::Pending => return Ok(()),
             LookupResult::Hit(dst_mac) => dst_mac,
@@ -302,6 +335,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
         let paylod_len = match payload {
             IpPayload::Icmpv4(repr) => repr.buffer_len(),
+            IpPayload::Raw(buf) => buf.len(),
         };
         let ip_len = ip_repr.buffer_len() + paylod_len;
 
@@ -317,8 +351,36 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                     let mut icmp_pkt = IcmpPacket::new_unchecked(ip_pkt.payload_mut());
                     icmp_repr.emit(&mut icmp_pkt);
                 }
+                IpPayload::Raw(buf) => {
+                    ip_pkt.payload_mut()[..buf.len()].copy_from_slice(buf);
+                }
             }
         })
+    }
+
+    pub fn send_icmp_echo_request<D: NetDevice>(
+        &mut self,
+        dev: &mut D,
+        dst: Ipv4Addr,
+        ident: u16,
+        seq_no: u16,
+        data: &[u8],
+        now: u64,
+    ) -> Result<(), NetError> {
+        let (src_addr, _) = self.ipv4_addr().ok_or(NetError::NotInitialized)?;
+        let icmp = icmp::Repr::EchoRequest {
+            ident,
+            seq_no,
+            data,
+        };
+        let ip = ipv4::Repr {
+            ttl: 64,
+            next_hdr: 1,
+            len: icmp.buffer_len() as u16,
+            src_addr,
+            dst_addr: dst,
+        };
+        self.dispatch_ipv4(dev, &ip, &IpPayload::Icmpv4(icmp), now)
     }
 }
 

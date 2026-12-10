@@ -7,6 +7,7 @@ pub mod ethernet;
 pub mod icmp;
 pub mod interface;
 pub mod ipv4;
+pub mod socket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserError {
@@ -24,6 +25,7 @@ pub enum NetError {
     RateLimited,
     DeviceError,
     Parse(ParserError),
+    ResourceExhausted,
 }
 
 impl From<ParserError> for NetError {

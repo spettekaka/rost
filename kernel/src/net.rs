@@ -7,6 +7,7 @@ use rost_core::{
         arp_cache::LookupResult,
         device::NetDevice,
         interface::{Interface, Ipv4Config},
+        socket::SocketSet,
     },
     sync::spinlock::Mutex,
     virtio::net::{VirtIONet, frame::RxFrame},
@@ -15,7 +16,12 @@ use rost_core::{
 use crate::plic::{self, InterruptId};
 
 static VIRTIO_DEV: Mutex<Option<VirtIONet>> = Mutex::new(None);
-static NET_IFACE: Mutex<Option<Interface>> = Mutex::new(None);
+static NET_STACK: Mutex<Option<NetStack>> = Mutex::new(None);
+
+struct NetStack {
+    iface: Interface,
+    sockets: SocketSet,
+}
 
 struct KernelNetDevice;
 
@@ -50,8 +56,11 @@ pub fn init(irq: InterruptId, dev: VirtIONet) {
     let iface = Interface::new(mac, None, ARP_TTL_MS);
 
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|i| {
-            *i = Some(iface);
+        NET_STACK.with_lock(|ns| {
+            *ns = Some(NetStack {
+                iface: iface,
+                sockets: SocketSet::default(),
+            })
         });
         VIRTIO_DEV.with_lock(|d| {
             *d = Some(dev);
@@ -63,9 +72,9 @@ pub fn init(irq: InterruptId, dev: VirtIONet) {
 
 pub fn configure_ipv4(cfg: Ipv4Config) -> Result<(), NetError> {
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|i| {
-            if let Some(iface) = i.as_mut() {
-                iface.configure_ipv4(cfg);
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack.iface.configure_ipv4(cfg);
                 Ok(())
             } else {
                 Err(NetError::NotInitialized)
@@ -79,9 +88,9 @@ pub fn send_arp_request(ip: Ipv4Addr) -> Result<(), NetError> {
     let now = rost_core::arch::riscv::time_u64();
 
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|i| {
-            if let Some(iface) = i.as_mut() {
-                iface.send_arp_request(&mut dev, ip, now)
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack.iface.send_arp_request(&mut dev, ip, now)
             } else {
                 Err(NetError::NotInitialized)
             }
@@ -93,9 +102,9 @@ pub fn lookup_arp(ip: Ipv4Addr) -> LookupResult {
     let now = rost_core::arch::riscv::time_u64();
 
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|i| {
-            if let Some(iface) = i.as_mut() {
-                iface.lookup_arp(ip, now)
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack.iface.lookup_arp(ip, now)
             } else {
                 LookupResult::Miss
             }
@@ -135,9 +144,9 @@ pub fn poll() {
     let now = rost_core::arch::riscv::time_u64();
 
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|iface| {
-            if let Some(iface) = iface.as_mut() {
-                iface.poll(&mut dev, now);
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack.iface.poll(&mut dev, &mut stack.sockets, now);
             }
         });
     });
@@ -145,6 +154,26 @@ pub fn poll() {
 
 pub fn mac_addr() -> MacAddr {
     crate::interrupt::free(|| {
-        NET_IFACE.with_lock(|iface| iface.as_ref().expect("Interface not initialized").hw_addr())
+        NET_STACK.with_lock(|ns| {
+            let stack = ns.as_ref().expect("Interface not initialized");
+            stack.iface.hw_addr()
+        })
+    })
+}
+
+pub fn ping(dst: Ipv4Addr) -> Result<(), NetError> {
+    let mut dev = KernelNetDevice;
+    let now = rost_core::arch::riscv::time_u64();
+
+    crate::interrupt::free(|| {
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack
+                    .iface
+                    .send_icmp_echo_request(&mut dev, dst, 0, 0, &[0u8], now)
+            } else {
+                Err(NetError::NotInitialized)
+            }
+        })
     })
 }
