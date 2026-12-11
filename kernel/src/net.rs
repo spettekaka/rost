@@ -1,4 +1,7 @@
-use core::net::Ipv4Addr;
+use core::{
+    net::Ipv4Addr,
+    sync::atomic::{AtomicU16, Ordering},
+};
 
 use rost_core::{
     consts::ARP_TTL_MS,
@@ -7,7 +10,10 @@ use rost_core::{
         arp_cache::LookupResult,
         device::NetDevice,
         interface::{Interface, Ipv4Config},
-        socket::SocketSet,
+        socket::{
+            self, Socket, SocketHandle, SocketSet,
+            icmp::{IcmpEndpoint, IcmpSocket},
+        },
     },
     sync::spinlock::Mutex,
     virtio::net::{VirtIONet, frame::RxFrame},
@@ -18,9 +24,23 @@ use crate::plic::{self, InterruptId};
 static VIRTIO_DEV: Mutex<Option<VirtIONet>> = Mutex::new(None);
 static NET_STACK: Mutex<Option<NetStack>> = Mutex::new(None);
 
+static NEXT_ICMP_IDENT: AtomicU16 = AtomicU16::new(1);
+
+const PING_RESPONSE_DEADLINE: u64 = 1_000;
+
+static PING_PAYLOD: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
 struct NetStack {
     iface: Interface,
     sockets: SocketSet,
+}
+
+pub struct SocketGuard(SocketHandle);
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        remove_socket(self.0);
+    }
 }
 
 struct KernelNetDevice;
@@ -162,15 +182,66 @@ pub fn mac_addr() -> MacAddr {
 }
 
 pub fn ping(dst: Ipv4Addr) -> Result<(), NetError> {
-    let mut dev = KernelNetDevice;
-    let now = rost_core::arch::riscv::time_u64();
+    let ident = NEXT_ICMP_IDENT.fetch_add(1, Ordering::Relaxed);
 
+    let mut icmp_socket = IcmpSocket::new();
+    icmp_socket.bind(IcmpEndpoint::Ident(ident));
+    icmp_socket.send(dst, 0, &PING_PAYLOD)?;
+
+    let socket = socket::Socket::Icmp(icmp_socket);
+    let sg = add_socket(socket)?;
+
+    let deadline =
+        rost_core::arch::riscv::uptime() + core::time::Duration::from_secs(PING_RESPONSE_DEADLINE);
+
+    while rost_core::arch::riscv::uptime() < deadline {
+        poll();
+        let reply = with_socket(sg.0, |s| match s {
+            Socket::Icmp(icmp) => icmp.recv().is_some(),
+        })?;
+        if reply {
+            return Ok(());
+        }
+    }
+    Err(NetError::Timeout)
+}
+
+pub fn add_socket(socket: Socket) -> Result<SocketGuard, NetError> {
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
             if let Some(stack) = ns.as_mut() {
-                stack
-                    .iface
-                    .send_icmp_echo_request(&mut dev, dst, 0, 0, &[0u8], now)
+                Ok(SocketGuard(stack.sockets.add(socket)?))
+            } else {
+                Err(NetError::NotInitialized)
+            }
+        })
+    })
+}
+
+pub fn remove_socket(handle: SocketHandle) -> Option<Socket> {
+    crate::interrupt::free(|| {
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                stack.sockets.remove(handle)
+            } else {
+                None
+            }
+        })
+    })
+}
+
+pub fn with_socket<R>(
+    handle: SocketHandle,
+    f: impl FnOnce(&mut Socket) -> R,
+) -> Result<R, NetError> {
+    crate::interrupt::free(|| {
+        NET_STACK.with_lock(|ns| {
+            if let Some(stack) = ns.as_mut() {
+                let socket = stack
+                    .sockets
+                    .get_mut(handle)
+                    .ok_or(NetError::NotInitialized)?;
+                Ok(f(socket))
             } else {
                 Err(NetError::NotInitialized)
             }

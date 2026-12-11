@@ -329,7 +329,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                 self.send_arp_request(dev, next_hop, now)?;
                 return Err(NetError::WouldBlock);
             }
-            LookupResult::Pending => return Ok(()),
+            LookupResult::Pending => return Err(NetError::WouldBlock),
             LookupResult::Hit(dst_mac) => dst_mac,
         };
 
@@ -655,8 +655,9 @@ mod tests {
             dst_protocol_addr: IFACE_IP,
         };
         dev.push_rx(build_arp_eth_frame(MacAddr::BROADCAST, PEER_MAC, req));
+        let mut sockets = SocketSet::new();
 
-        iface.poll(&mut dev, 500);
+        iface.poll(&mut dev, &mut sockets, 500);
 
         // Only the ARP Request should produce a TX reply
         assert_eq!(dev.tx_frames.len(), 1);

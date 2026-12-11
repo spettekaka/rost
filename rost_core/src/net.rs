@@ -26,6 +26,8 @@ pub enum NetError {
     DeviceError,
     Parse(ParserError),
     ResourceExhausted,
+    WouldBlock,
+    Timeout,
 }
 
 impl From<ParserError> for NetError {

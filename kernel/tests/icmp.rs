@@ -11,10 +11,7 @@ use riscv_rt::entry;
 
 use kernel::{boot, net};
 
-use rost_core::{
-    arch,
-    net::{MacAddr, arp_cache::LookupResult, interface::Ipv4Config},
-};
+use rost_core::{arch, net::interface::Ipv4Config};
 
 #[entry]
 unsafe fn kinit() -> ! {
@@ -60,18 +57,5 @@ fn test_icmp_request_gets_reply() {
     .expect("Failed to set IPv4 configuration");
 
     net::send_arp_request(gw).expect("Failed to send ARP request");
-
-    let deadline = arch::riscv::uptime() + core::time::Duration::from_secs(2);
-    while arch::riscv::uptime() < deadline {
-        net::poll();
-        if let LookupResult::Hit(mac) = net::lookup_arp(gw) {
-            assert_ne!(mac, MacAddr::EMPTY);
-            break;
-        }
-    }
-    if arch::riscv::uptime() > deadline {
-        panic!("Timed out waiting for ARP reply");
-    }
-
-    net::ping(gw).expect("Failed to send ICMP request");
+    net::ping(gw).expect("Failed to get ICMP response");
 }
