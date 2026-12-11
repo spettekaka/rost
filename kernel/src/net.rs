@@ -191,8 +191,8 @@ pub fn ping(dst: Ipv4Addr) -> Result<(), NetError> {
     let socket = socket::Socket::Icmp(icmp_socket);
     let sg = add_socket(socket)?;
 
-    let deadline =
-        rost_core::arch::riscv::uptime() + core::time::Duration::from_secs(PING_RESPONSE_DEADLINE);
+    let deadline = rost_core::arch::riscv::uptime()
+        + core::time::Duration::from_millis(PING_RESPONSE_DEADLINE);
 
     while rost_core::arch::riscv::uptime() < deadline {
         poll();
