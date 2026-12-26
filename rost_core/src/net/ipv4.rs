@@ -139,24 +139,15 @@ impl<T: AsRef<[u8]>> Ipv4Packet<T> {
     }
 
     pub fn verify_checksum(&self) -> bool {
-        self.calc_checksum() == self.checksum()
+        let header = &self.bytes.as_ref()[..self.header_len() as usize];
+        checksum::data(header) == 0
     }
 
     pub fn calc_checksum(&self) -> u16 {
         let header = &self.bytes.as_ref()[..self.header_len() as usize];
-        let mut sum: u32 = header
-            .chunks_exact(2)
-            .enumerate()
-            // Index 5 corresponds to bytes 10 and 11 (the checksum field)
-            .filter(|&(idx, _)| idx != 5)
-            .map(|(_, chunk)| u16::from_be_bytes([chunk[0], chunk[1]]) as u32)
-            .sum();
-
-        while (sum >> 16) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-
-        !(sum as u16)
+        let sum = checksum::accumulate(&header[..field::CHECKSUM.start])
+            + checksum::accumulate(&header[field::CHECKSUM.end..]);
+        checksum::finalize(sum)
     }
 }
 

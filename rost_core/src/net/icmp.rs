@@ -256,25 +256,14 @@ impl<T: AsRef<[u8]>> IcmpPacket<T> {
     }
 
     pub fn verify_checksum(&self) -> bool {
-        self.calc_checksum() == self.checksum()
+        checksum::data(self.bytes.as_ref()) == 0
     }
 
     pub fn calc_checksum(&self) -> u16 {
-        let mut sum: u32 = self
-            .bytes
-            .as_ref()
-            .chunks_exact(2)
-            .enumerate()
-            // Index 2 corresponds to bytes 2 and 3 (the checksum field)
-            .filter(|&(idx, _)| idx != 1)
-            .map(|(_, chunk)| u16::from_be_bytes([chunk[0], chunk[1]]) as u32)
-            .sum();
-
-        while (sum >> 16) != 0 {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-
-        !(sum as u16)
+        let bytes = self.bytes.as_ref();
+        let sum = checksum::accumulate(&bytes[..field::CHECKSUM.start])
+            + checksum::accumulate(&bytes[field::CHECKSUM.end..]);
+        checksum::finalize(sum)
     }
 }
 
