@@ -11,6 +11,7 @@ use crate::{
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
         icmp::IcmpPacket,
         socket::{Socket, SocketSet},
+        udp::UdpPacket,
     },
     virtio::net::frame::RxFrame,
 };
@@ -19,6 +20,7 @@ use super::*;
 
 pub enum IpPayload<'a> {
     Icmpv4(icmp::Repr<'a>),
+    Udp(udp::Repr<'a>),
     Raw(&'a [u8]),
 }
 
@@ -263,6 +265,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
         match ip_pkt.next_header() {
             1 => self.process_icmpv4(sockets, &ip_repr, ip_pkt.payload()),
+            17 => self.process_udp(sockets, &ip_repr, ip_pkt.payload()),
             val => {
                 log::error!("ipv4: Invalid next header: {}", val);
                 return None;
@@ -314,6 +317,18 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         }
     }
 
+    fn process_udp<'a>(
+        &mut self,
+        _sockets: &mut SocketSet,
+        ip: &ipv4::Repr,
+        payload: &'a [u8],
+    ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
+        let udp_pkt = udp::UdpPacket::new_checked(payload).ok()?;
+        let _udp_repr = udp::Repr::parse(&udp_pkt, ip.src_addr, ip.dst_addr).ok()?;
+
+        None
+    }
+
     fn dispatch_ipv4<D: NetDevice>(
         &mut self,
         dev: &mut D,
@@ -335,6 +350,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
         let paylod_len = match payload {
             IpPayload::Icmpv4(repr) => repr.buffer_len(),
+            IpPayload::Udp(repr) => repr.buffer_len(),
             IpPayload::Raw(buf) => buf.len(),
         };
         let ip_len = ip_repr.buffer_len() + paylod_len;
@@ -350,6 +366,10 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                 IpPayload::Icmpv4(icmp_repr) => {
                     let mut icmp_pkt = IcmpPacket::new_unchecked(ip_pkt.payload_mut());
                     icmp_repr.emit(&mut icmp_pkt);
+                }
+                IpPayload::Udp(udp_repr) => {
+                    let mut udp_pkt = UdpPacket::new_unchecked(ip_pkt.payload_mut());
+                    udp_repr.emit(&mut udp_pkt, ip_repr.src_addr, ip_repr.dst_addr);
                 }
                 IpPayload::Raw(buf) => {
                     ip_pkt.payload_mut()[..buf.len()].copy_from_slice(buf);
