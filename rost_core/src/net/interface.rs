@@ -248,8 +248,8 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         let ip_pkt = ipv4::Ipv4Packet::new_checked(frame.payload()).ok()?;
         let ip_repr = ipv4::Repr::parse(&ip_pkt).ok()?;
 
-        let ip = self.ipv4_addr()?;
-        if ip.0 != ip_pkt.dst_addr() {
+        let dst = ip_pkt.dst_addr();
+        if dst != Ipv4Addr::BROADCAST && self.ipv4_addr()?.0 != dst {
             return None;
         }
 
@@ -336,16 +336,22 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         payload: &'_ IpPayload,
         now: u64,
     ) -> Result<(), NetError> {
-        // TODO: Proper routing
-        let next_hop = self.ipv4_default_gw().ok_or(NetError::NotInitialized)?;
+        let dst = ip_repr.dst_addr;
 
-        let dst_mac = match self.arp_cache.lookup(next_hop, now) {
-            LookupResult::Miss => {
-                self.send_arp_request(dev, next_hop, now)?;
-                return Err(NetError::WouldBlock);
+        let dst_mac = if dst == Ipv4Addr::BROADCAST {
+            crate::net::MacAddr::BROADCAST
+        } else {
+            // TODO: Proper routing
+            let next_hop = self.ipv4_default_gw().ok_or(NetError::NotInitialized)?;
+
+            match self.arp_cache.lookup(next_hop, now) {
+                LookupResult::Miss => {
+                    self.send_arp_request(dev, next_hop, now)?;
+                    return Err(NetError::WouldBlock);
+                }
+                LookupResult::Pending => return Err(NetError::WouldBlock),
+                LookupResult::Hit(dst_mac) => dst_mac,
             }
-            LookupResult::Pending => return Err(NetError::WouldBlock),
-            LookupResult::Hit(dst_mac) => dst_mac,
         };
 
         let paylod_len = match payload {

@@ -2,12 +2,14 @@ use core::fmt::{self, Display};
 
 pub mod arp;
 pub mod arp_cache;
+pub mod checksum;
 pub mod device;
 pub mod ethernet;
 pub mod icmp;
 pub mod interface;
 pub mod ipv4;
 pub mod socket;
+pub mod udp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserError {
