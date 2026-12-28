@@ -13,7 +13,7 @@ pub fn accumulate(bytes: &[u8]) -> u32 {
     sum
 }
 
-pub fn ipv4_pseudo_header(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, len: u16) -> u32 {
+pub fn ipv4_pseudo_header(src: &Ipv4Addr, dst: &Ipv4Addr, proto: u8, len: u16) -> u32 {
     accumulate(&src.octets()) + accumulate(&dst.octets()) + proto as u32 + len as u32
 }
 
@@ -58,7 +58,7 @@ mod tests {
     fn test_ipv4_pseudo_header() {
         let src = Ipv4Addr::new(192, 168, 0, 1);
         let dst = Ipv4Addr::new(192, 168, 0, 199);
-        let sum = ipv4_pseudo_header(src, dst, 17, 13);
+        let sum = ipv4_pseudo_header(&src, &dst, 17, 13);
         assert_eq!(sum, 0xc0a8 + 0x0001 + 0xc0a8 + 0x00c7 + 17 + 13);
     }
 

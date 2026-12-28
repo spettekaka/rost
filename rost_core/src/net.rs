@@ -30,6 +30,8 @@ pub enum NetError {
     ResourceExhausted,
     WouldBlock,
     Timeout,
+    InvalidArgument,
+    AddressInUse,
 }
 
 impl From<ParserError> for NetError {

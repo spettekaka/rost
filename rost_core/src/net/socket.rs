@@ -10,6 +10,7 @@ use crate::net::socket::icmp::IcmpSocket;
 use crate::net::{NetError, ipv4};
 
 pub mod icmp;
+pub mod udp;
 
 const MAX_SOCKETS: usize = 128;
 const MAX_PACKETS: usize = 32;

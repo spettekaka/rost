@@ -90,7 +90,7 @@ impl<T: AsRef<[u8]>> UdpPacket<T> {
         checksum::finalize(sum) == 0
     }
 
-    pub fn calc_checksum(&self, src_addr: Ipv4Addr, dst_addr: Ipv4Addr) -> u16 {
+    pub fn calc_checksum(&self, src_addr: &Ipv4Addr, dst_addr: &Ipv4Addr) -> u16 {
         let udp_len = self.length();
         let bytes = &self.bytes.as_ref()[..udp_len as usize];
         let sum = checksum::ipv4_pseudo_header(src_addr, dst_addr, UDP_PROTO, udp_len)
@@ -127,7 +127,7 @@ impl<T: AsRef<[u8]> + AsMut<[u8]>> UdpPacket<T> {
             .copy_from_slice(payload);
     }
 
-    pub fn set_checksum(&mut self, src_addr: Ipv4Addr, dst_addr: Ipv4Addr) {
+    pub fn set_checksum(&mut self, src_addr: &Ipv4Addr, dst_addr: &Ipv4Addr) {
         let checksum = self.calc_checksum(src_addr, dst_addr);
         self.bytes.as_mut()[field::CHECKSUM].copy_from_slice(&checksum.to_be_bytes());
     }
@@ -176,8 +176,8 @@ impl<'a> Repr<'a> {
     pub fn emit<T: AsRef<[u8]> + AsMut<[u8]> + ?Sized>(
         &self,
         pkt: &mut UdpPacket<&mut T>,
-        src_addr: Ipv4Addr,
-        dst_addr: Ipv4Addr,
+        src_addr: &Ipv4Addr,
+        dst_addr: &Ipv4Addr,
     ) {
         pkt.set_src_port(self.src_port);
         pkt.set_dst_port(self.dst_port);
