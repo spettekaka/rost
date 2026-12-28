@@ -50,24 +50,10 @@ impl UdpSocket {
         if self.tx_queue.len() >= MAX_PACKETS {
             return Err(NetError::ResourceExhausted);
         }
-        let (src_ip, src_port) = match self.endpoint {
-            Some(endpoint) => (endpoint.ip().clone(), endpoint.port()),
-            None => return Err(NetError::NotInitialized),
-        };
-
-        let udp_repr = udp::Repr {
-            src_port,
-            dst_port: dst.port(),
-            data,
-        };
-
-        let mut buffer = vec![0u8; udp_repr.buffer_len()];
-        let mut udp_pkt = udp::UdpPacket::new_unchecked(&mut buffer);
-        udp_repr.emit(&mut udp_pkt, &src_ip, dst.ip());
 
         let datagram = UdpDatagram {
             endpoint: dst,
-            payload: buffer,
+            payload: data.to_vec(),
         };
 
         self.tx_queue.push_back(datagram);

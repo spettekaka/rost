@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use crate::net::interface::IpPayload;
 use crate::net::socket::icmp::IcmpSocket;
+use crate::net::socket::udp::UdpSocket;
 use crate::net::{NetError, ipv4};
 
 pub mod icmp;
@@ -20,6 +21,7 @@ pub struct SocketHandle(usize);
 
 pub enum Socket {
     Icmp(IcmpSocket),
+    Udp(UdpSocket),
 }
 
 pub struct SocketSet {
@@ -83,6 +85,7 @@ impl Socket {
     {
         match self {
             Socket::Icmp(s) => s.dispatch(src_addr, emit),
+            Socket::Udp(s) => s.dispatch(src_addr, emit),
         }
     }
 }

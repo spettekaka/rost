@@ -85,7 +85,7 @@ impl<T: AsRef<[u8]>> UdpPacket<T> {
         }
         let udp_len = self.length();
         let bytes = &self.bytes.as_ref()[..udp_len as usize];
-        let sum = checksum::ipv4_pseudo_header(src_addr, dst_addr, UDP_PROTO, udp_len)
+        let sum = checksum::ipv4_pseudo_header(&src_addr, &dst_addr, UDP_PROTO, udp_len)
             + checksum::accumulate(bytes);
         checksum::finalize(sum) == 0
     }
@@ -231,7 +231,7 @@ mod tests {
             };
             let mut buf = vec![0u8; repr.buffer_len()];
             let mut pkt = UdpPacket::new_unchecked(&mut buf[..]);
-            repr.emit(&mut pkt, SRC_IP, DST_IP);
+            repr.emit(&mut pkt, &SRC_IP, &DST_IP);
 
             let parsed_pkt = UdpPacket::new_checked(&buf[..]).unwrap();
             assert_eq!(parsed_pkt.length() as usize, UDP_HDR_LEN + payload.len());
@@ -252,7 +252,7 @@ mod tests {
         };
         let mut buf = vec![0u8; repr.buffer_len()];
         let mut pkt = UdpPacket::new_unchecked(&mut buf[..]);
-        repr.emit(&mut pkt, SRC_IP, DST_IP);
+        repr.emit(&mut pkt, &SRC_IP, &DST_IP);
 
         // Zero checksum means omitted in IPv4 UDP
         buf[6] = 0;
@@ -296,7 +296,7 @@ mod tests {
         {
             let slice = &mut buf[..repr.buffer_len()];
             let mut pkt = UdpPacket::new_unchecked(slice);
-            repr.emit(&mut pkt, SRC_IP, DST_IP);
+            repr.emit(&mut pkt, &SRC_IP, &DST_IP);
         }
         let parsed_pkt = UdpPacket::new_checked(&buf[..]).unwrap();
         assert_eq!(parsed_pkt.payload(), b"abc");

@@ -1,4 +1,4 @@
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::{
     net::{
@@ -288,6 +288,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                     .iter_mut()
                     .filter_map(|s| match s {
                         Socket::Icmp(icmp) => Some(icmp),
+                        _ => None,
                     })
                     .find(|s| s.accepts(&mut icmp_repr))
                 {
@@ -319,14 +320,27 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
     fn process_udp<'a>(
         &mut self,
-        _sockets: &mut SocketSet,
+        sockets: &mut SocketSet,
         ip: &ipv4::Repr,
         payload: &'a [u8],
     ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
         let udp_pkt = udp::UdpPacket::new_checked(payload).ok()?;
-        let _udp_repr = udp::Repr::parse(&udp_pkt, ip.src_addr, ip.dst_addr).ok()?;
+        let udp_repr = udp::Repr::parse(&udp_pkt, ip.src_addr, ip.dst_addr).ok()?;
 
-        None
+        if let Some(socket) = sockets
+            .iter_mut()
+            .filter_map(|s| match s {
+                Socket::Udp(udp) => Some(udp),
+                _ => None,
+            })
+            .find(|s| s.accepts(&udp_repr))
+        {
+            socket.process(
+                SocketAddrV4::new(ip.src_addr, udp_repr.src_port),
+                udp_repr.data,
+            );
+        }
+        return None;
     }
 
     fn dispatch_ipv4<D: NetDevice>(
@@ -375,7 +389,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                 }
                 IpPayload::Udp(udp_repr) => {
                     let mut udp_pkt = UdpPacket::new_unchecked(ip_pkt.payload_mut());
-                    udp_repr.emit(&mut udp_pkt, ip_repr.src_addr, ip_repr.dst_addr);
+                    udp_repr.emit(&mut udp_pkt, &ip_repr.src_addr, &ip_repr.dst_addr);
                 }
                 IpPayload::Raw(buf) => {
                     ip_pkt.payload_mut()[..buf.len()].copy_from_slice(buf);
