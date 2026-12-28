@@ -198,6 +198,7 @@ pub fn ping(dst: Ipv4Addr) -> Result<(), NetError> {
         poll();
         let reply = with_socket(sg.0, |s| match s {
             Socket::Icmp(icmp) => icmp.recv().is_some(),
+            _ => false,
         })?;
         if reply {
             return Ok(());
