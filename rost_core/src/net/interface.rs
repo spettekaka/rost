@@ -81,9 +81,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
     }
 
     fn dispatch_sockets<D: NetDevice>(&mut self, dev: &mut D, sockets: &mut SocketSet, now: u64) {
-        let Some((src_addr, _)) = self.ipv4_addr() else {
-            return;
-        };
+        let (src_addr, _) = self.ipv4_addr().unwrap_or((Ipv4Addr::UNSPECIFIED, 0));
 
         for socket in sockets.iter_mut() {
             socket.dispatch(src_addr, |ip_repr, payload| {
