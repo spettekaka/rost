@@ -84,7 +84,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         let (src_addr, _) = self.ipv4_addr().unwrap_or((Ipv4Addr::UNSPECIFIED, 0));
 
         for socket in sockets.iter_mut() {
-            socket.dispatch(src_addr, |ip_repr, payload| {
+            socket.dispatch(src_addr, now, |ip_repr, payload| {
                 self.dispatch_ipv4(dev, &ip_repr, &payload, now)
             });
         }

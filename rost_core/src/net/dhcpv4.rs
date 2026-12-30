@@ -1,12 +1,10 @@
 use core::net::Ipv4Addr;
 
-use crate::net::arp::HardwareType;
-
 use super::*;
 
-const UDP_PROTO: u8 = 17;
-const SERVER_PORT: u16 = 67;
-const CLIENT_PORT: u16 = 68;
+pub const UDP_PROTO: u8 = 17;
+pub const SERVER_PORT: u16 = 67;
+pub const CLIENT_PORT: u16 = 68;
 
 pub const DHCP_HEADER_LEN: usize = 236;
 pub const MAX_DNS_SERVER_COUNT: usize = 3;
@@ -103,11 +101,6 @@ impl MessageType {
 
 mod field {
     use core::ops::Range;
-
-    pub const SRC_PORT: Range<usize> = 0..2;
-    pub const DST_PORT: Range<usize> = 2..4;
-    pub const LENGTH: Range<usize> = 4..6;
-    pub const CHECKSUM: Range<usize> = 6..8;
 
     pub const OP: usize = 0;
     pub const HTYPE: usize = 1;
@@ -424,7 +417,6 @@ impl<T: AsRef<[u8]> + AsMut<[u8]> + ?Sized> DhcpPacket<&mut T> {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Repr<'a> {
     // Fixed header fields
-    pub opcode: OpCode,
     pub message_type: MessageType, // Option 53 (required)
     pub transaction_id: u32,
     pub secs: u16,
@@ -547,7 +539,6 @@ impl<'a> Repr<'a> {
         }
 
         Ok(Self {
-            opcode: pkt.opcode(),
             message_type,
             transaction_id: pkt.transaction_id(),
             secs: pkt.secs(),
@@ -572,7 +563,7 @@ impl<'a> Repr<'a> {
         &self,
         pkt: &mut DhcpPacket<&mut T>,
     ) -> Result<(), ParserError> {
-        pkt.set_opcode(self.opcode);
+        pkt.set_opcode(self.message_type.opcode());
         pkt.set_hardware_type();
         pkt.set_hardware_length(MacAddr::len());
         pkt.set_hops(0); // Default start value
@@ -703,15 +694,20 @@ impl<'a> OptionWriter<'a> {
 
 impl<'a> Display for Repr<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "")
+        write!(f, "DHCPv4 type {:?}", self.message_type)
     }
 }
 
 impl<T: AsRef<[u8]>> Display for DhcpPacket<&T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.check_len() {
-            Ok(()) => write!(f, ""),
-            Err(_) => write!(f, "Invalid UDP packet"),
+            Ok(()) => write!(
+                f,
+                "DHCPv4 type {:?} xid {}",
+                self.opcode(),
+                self.transaction_id()
+            ),
+            Err(_) => write!(f, "Invalid DHCPv4 packet"),
         }
     }
 }

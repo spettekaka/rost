@@ -1,0 +1,639 @@
+use super::*;
+
+use crate::{
+    net::{
+        MacAddr, ParserError,
+        dhcpv4::{self, MessageType},
+        udp,
+    },
+    rand::xorshift::XorShift,
+};
+
+const INITIAL_RETRY_MS: u64 = 4_000;
+const MAX_RETRY_MS: u64 = 64_000;
+const MAX_REQUEST_RETRIES: u8 = 4;
+const DEFAULT_LEASE_DURATION: u64 = 3600;
+
+pub const DHCP_SERVER_PORT: u16 = 67;
+pub const DHCP_CLIENT_PORT: u16 = 68;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lease {
+    pub ip: Ipv4Addr,
+    pub subnet_mask: Option<Ipv4Addr>,
+    pub router: Option<Ipv4Addr>,
+    pub dns_servers: [Option<Ipv4Addr>; 2],
+    pub server_id: Ipv4Addr,
+    pub acquired_at: u64,
+    pub t1_ms: u64,     // Renewal time (default: 50% of lease)
+    pub t2_ms: u64,     // Rebinding time (default: 87.5% of lease)
+    pub expire_ms: u64, // Full lease duration
+}
+
+impl Lease {
+    fn renew_at(&self) -> u64 {
+        self.acquired_at.saturating_add(self.t1_ms)
+    }
+    fn rebind_at(&self) -> u64 {
+        self.acquired_at.saturating_add(self.t2_ms)
+    }
+    fn expire_at(&self) -> u64 {
+        self.acquired_at.saturating_add(self.expire_ms)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientState {
+    Init,
+    Selecting {
+        xid: u32,
+        next_retry_at: u64,
+        retries: u8,
+    },
+    Requesting {
+        xid: u32,
+        offered_ip: Ipv4Addr,
+        server_id: Ipv4Addr,
+        next_retry_at: u64,
+        retries: u8,
+    },
+    Bound {
+        lease: Lease,
+    },
+    Renewing {
+        lease: Lease,
+        xid: u32,
+        next_retry_at: u64,
+    },
+    Rebinding {
+        lease: Lease,
+        xid: u32,
+        next_retry_at: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Event<'a> {
+    Start,
+    PacketReceived(dhcpv4::Repr<'a>),
+    TimerExpired,
+    LinkDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action<'a> {
+    None,
+    SendBroadcast(dhcpv4::Repr<'a>),
+    SendUnicast {
+        to: Ipv4Addr,
+        repr: dhcpv4::Repr<'a>,
+    },
+    Configured(Lease),
+    Deconfigured,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DhcpEvent {
+    Configured(Lease),
+    Deconfigured,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingTx {
+    dst_ip: Ipv4Addr,
+    repr: dhcpv4::Repr<'static>,
+}
+
+pub struct DhcpClient {
+    pub state: ClientState,
+    pub mac: MacAddr,
+    next_xid: u32,
+    rand: XorShift,
+}
+
+impl DhcpClient {
+    pub fn new(mac: MacAddr, xid: u32) -> Self {
+        Self {
+            state: ClientState::Init,
+            mac,
+            next_xid: xid,
+            rand: XorShift::from_seed(xid),
+        }
+    }
+
+    /// Returns the next timestamp (ms) when `Event::TimerExpired` should fire.
+    /// Wire this directly into your stack's `poll_at()`.
+    pub fn poll_at(&self) -> Option<u64> {
+        match self.state {
+            ClientState::Init => None,
+            ClientState::Selecting { next_retry_at, .. } => Some(next_retry_at),
+            ClientState::Requesting { next_retry_at, .. } => Some(next_retry_at),
+            ClientState::Bound { lease } => Some(lease.renew_at()),
+            ClientState::Renewing {
+                lease,
+                next_retry_at,
+                ..
+            } => Some(next_retry_at.min(lease.rebind_at())),
+            ClientState::Rebinding {
+                lease,
+                next_retry_at,
+                ..
+            } => Some(next_retry_at.min(lease.expire_at())),
+        }
+    }
+
+    pub fn handle(&mut self, event: Event, now: u64) -> Action<'static> {
+        let state = core::mem::replace(&mut self.state, ClientState::Init);
+
+        let (next_state, action) = match (state, event) {
+            // Resets
+            (ClientState::Init, Event::LinkDown) => (ClientState::Init, Action::None),
+            (_, Event::LinkDown) => (ClientState::Init, Action::Deconfigured),
+            // Get started
+            (ClientState::Init, Event::Start) => {
+                let discover = self.build_discover(self.next_xid);
+                (
+                    ClientState::Selecting {
+                        xid: self.next_xid,
+                        next_retry_at: now.saturating_add(INITIAL_RETRY_MS),
+                        retries: 0,
+                    },
+                    Action::SendBroadcast(discover),
+                )
+            }
+            // Selecting
+            (ClientState::Selecting { xid, .. }, Event::PacketReceived(pkt))
+                if pkt.message_type == MessageType::Offer
+                    && pkt.transaction_id == self.next_xid
+                    && pkt.client_hardware_address == self.mac =>
+            {
+                if let Some(server_id) = pkt.server_identifier {
+                    let req = self.build_request(
+                        self.next_xid,
+                        Ipv4Addr::UNSPECIFIED,
+                        Some(pkt.your_ip),
+                        Some(server_id),
+                    );
+                    (
+                        ClientState::Requesting {
+                            xid: self.next_xid,
+                            offered_ip: pkt.your_ip,
+                            server_id,
+                            next_retry_at: now.saturating_add(INITIAL_RETRY_MS),
+                            retries: 0,
+                        },
+                        Action::SendBroadcast(req),
+                    )
+                } else {
+                    // Ignore malformed OFFER missing OPT_SERVER_IDENTIFIER
+                    (
+                        ClientState::Selecting {
+                            xid,
+                            next_retry_at: now.saturating_add(INITIAL_RETRY_MS),
+                            retries: 0,
+                        },
+                        Action::None,
+                    )
+                }
+            }
+            (ClientState::Selecting { xid, retries, .. }, Event::TimerExpired) => {
+                let delay = backoff_ms(retries);
+                let discover = self.build_discover(xid);
+                (
+                    ClientState::Selecting {
+                        xid,
+                        next_retry_at: now.saturating_add(delay),
+                        retries: retries.saturating_add(1),
+                    },
+                    Action::SendBroadcast(discover),
+                )
+            }
+            // Requesting
+            (ClientState::Requesting { xid, server_id, .. }, Event::PacketReceived(pkt))
+                if pkt.transaction_id == xid && pkt.client_hardware_address == self.mac =>
+            {
+                match pkt.message_type {
+                    MessageType::Ack => {
+                        let lease = build_lease(pkt, server_id, now);
+                        (ClientState::Bound { lease }, Action::Configured(lease))
+                    }
+                    MessageType::Nak => (ClientState::Init, Action::Deconfigured),
+                    _ => (
+                        ClientState::Requesting {
+                            xid,
+                            offered_ip: pkt.your_ip,
+                            server_id,
+                            next_retry_at: now.saturating_add(INITIAL_RETRY_MS),
+                            retries: 0,
+                        },
+                        Action::None,
+                    ),
+                }
+            }
+            (
+                ClientState::Requesting {
+                    xid,
+                    offered_ip,
+                    server_id,
+                    retries,
+                    ..
+                },
+                Event::TimerExpired,
+            ) => {
+                if retries >= MAX_REQUEST_RETRIES {
+                    // Give up on this server and restart discovery
+                    let new_xid = self.rand.next_u32();
+                    self.next_xid = new_xid;
+                    let discover = self.build_discover(new_xid);
+                    (
+                        ClientState::Selecting {
+                            xid: new_xid,
+                            next_retry_at: now.saturating_add(INITIAL_RETRY_MS),
+                            retries: 0,
+                        },
+                        Action::SendBroadcast(discover),
+                    )
+                } else {
+                    let delay = backoff_ms(retries);
+                    let req = self.build_request(
+                        xid,
+                        Ipv4Addr::UNSPECIFIED,
+                        Some(offered_ip),
+                        Some(server_id),
+                    );
+                    (
+                        ClientState::Requesting {
+                            xid,
+                            offered_ip,
+                            server_id,
+                            next_retry_at: now.saturating_add(delay),
+                            retries: retries.saturating_add(1),
+                        },
+                        Action::SendBroadcast(req),
+                    )
+                }
+            }
+            // Bound
+            (ClientState::Bound { lease }, Event::TimerExpired) if now >= lease.renew_at() => {
+                let xid = self.rand.next_u32();
+                self.next_xid = xid;
+                // Per RFC 2131: in Renewing, set ciaddr and omit Options 50 & 54
+                let req = self.build_request(xid, lease.ip, None, None);
+                let retry_at = now
+                    .saturating_add(half_remaining(now, lease.rebind_at()))
+                    .min(lease.rebind_at());
+
+                (
+                    ClientState::Renewing {
+                        lease,
+                        xid,
+                        next_retry_at: retry_at,
+                    },
+                    Action::SendUnicast {
+                        to: lease.server_id,
+                        repr: req,
+                    },
+                )
+            }
+            // Renewing
+            (
+                ClientState::Renewing {
+                    lease,
+                    xid,
+                    next_retry_at,
+                },
+                Event::PacketReceived(pkt),
+            ) if pkt.transaction_id == xid && pkt.client_hardware_address == self.mac => {
+                match pkt.message_type {
+                    MessageType::Ack => {
+                        let new_lease = build_lease(pkt, lease.server_id, now);
+                        (
+                            ClientState::Bound { lease: new_lease },
+                            Action::Configured(new_lease),
+                        )
+                    }
+                    MessageType::Nak => (ClientState::Init, Action::Deconfigured),
+                    _ => (
+                        ClientState::Renewing {
+                            lease,
+                            xid,
+                            next_retry_at,
+                        },
+                        Action::None,
+                    ),
+                }
+            }
+            (ClientState::Renewing { lease, xid, .. }, Event::TimerExpired) => {
+                if now >= lease.rebind_at() {
+                    // T2 expired -> Rebinding (broadcast to any server)
+                    let req = self.build_request(xid, lease.ip, None, None);
+                    let retry_at = now
+                        .saturating_add(half_remaining(now, lease.expire_at()))
+                        .min(lease.expire_at());
+                    (
+                        ClientState::Rebinding {
+                            lease,
+                            xid,
+                            next_retry_at: retry_at,
+                        },
+                        Action::SendBroadcast(req),
+                    )
+                } else {
+                    // Retransmit unicast renewal request
+                    let req = self.build_request(xid, lease.ip, None, None);
+                    let retry_at = now
+                        .saturating_add(half_remaining(now, lease.rebind_at()))
+                        .min(lease.rebind_at());
+                    (
+                        ClientState::Renewing {
+                            lease,
+                            xid,
+                            next_retry_at: retry_at,
+                        },
+                        Action::SendUnicast {
+                            to: lease.server_id,
+                            repr: req,
+                        },
+                    )
+                }
+            }
+            // Rebinding
+            (
+                ClientState::Rebinding {
+                    lease,
+                    xid,
+                    next_retry_at,
+                },
+                Event::PacketReceived(pkt),
+            ) if pkt.transaction_id == xid && pkt.client_hardware_address == self.mac => {
+                match pkt.message_type {
+                    MessageType::Ack => {
+                        let new_lease = build_lease(pkt, lease.server_id, now);
+                        (
+                            ClientState::Bound { lease: new_lease },
+                            Action::Configured(new_lease),
+                        )
+                    }
+                    MessageType::Nak => (ClientState::Init, Action::Deconfigured),
+                    _ => (
+                        ClientState::Rebinding {
+                            lease,
+                            xid,
+                            next_retry_at,
+                        },
+                        Action::None,
+                    ),
+                }
+            }
+            (ClientState::Rebinding { lease, xid, .. }, Event::TimerExpired) => {
+                if now >= lease.expire_at() {
+                    // Lease expired -> drop IP and return to Init
+                    (ClientState::Init, Action::Deconfigured)
+                } else {
+                    let req = self.build_request(xid, lease.ip, None, None);
+                    let retry_at = now
+                        .saturating_add(half_remaining(now, lease.expire_at()))
+                        .min(lease.expire_at());
+                    (
+                        ClientState::Rebinding {
+                            lease,
+                            xid,
+                            next_retry_at: retry_at,
+                        },
+                        Action::SendBroadcast(req),
+                    )
+                }
+            }
+            (current, _) => (current, Action::None),
+        };
+
+        self.state = next_state;
+        action
+    }
+
+    fn build_discover(&self, xid: u32) -> dhcpv4::Repr<'static> {
+        dhcpv4::Repr {
+            message_type: MessageType::Discover,
+            transaction_id: xid,
+            secs: 0,
+            client_hardware_address: self.mac,
+            client_ip: Ipv4Addr::UNSPECIFIED,
+            your_ip: Ipv4Addr::UNSPECIFIED,
+            server_identifier: None,
+            requested_ip: None,
+            subnet_mask: None,
+            router: None,
+            dns_servers: [None, None],
+            lease_duration: None,
+            renewal_time: None,
+            rebinding_time: None,
+            server_ip: Ipv4Addr::UNSPECIFIED,
+            gateway: Ipv4Addr::UNSPECIFIED,
+            parameter_request_list: Some(dhcpv4::DEFAULT_PARAM_REQUEST_LIST),
+        }
+    }
+
+    fn build_request(
+        &self,
+        xid: u32,
+        client_ip: Ipv4Addr,
+        requested_ip: Option<Ipv4Addr>,
+        server_identifier: Option<Ipv4Addr>,
+    ) -> dhcpv4::Repr<'static> {
+        dhcpv4::Repr {
+            message_type: MessageType::Request,
+            transaction_id: xid,
+            secs: 0,
+            client_hardware_address: self.mac,
+            client_ip,
+            your_ip: Ipv4Addr::UNSPECIFIED,
+            server_identifier,
+            requested_ip,
+            subnet_mask: None,
+            router: None,
+            dns_servers: [None, None],
+            lease_duration: None,
+            renewal_time: None,
+            rebinding_time: None,
+            server_ip: Ipv4Addr::UNSPECIFIED,
+            gateway: Ipv4Addr::UNSPECIFIED,
+            parameter_request_list: Some(dhcpv4::DEFAULT_PARAM_REQUEST_LIST),
+        }
+    }
+}
+
+fn build_lease(pkt: dhcpv4::Repr, fallback_server_id: Ipv4Addr, now_ms: u64) -> Lease {
+    let lease_secs = pkt.lease_duration.unwrap_or(DEFAULT_LEASE_DURATION as u32) as u64;
+    let t1_secs = pkt.renewal_time.map(|v| v as u64).unwrap_or(lease_secs / 2);
+    let t2_secs = pkt
+        .rebinding_time
+        .map(|v| v as u64)
+        .unwrap_or((lease_secs * 7) / 8);
+
+    Lease {
+        ip: pkt.your_ip,
+        subnet_mask: pkt.subnet_mask,
+        router: pkt.router,
+        dns_servers: pkt.dns_servers,
+        server_id: pkt.server_identifier.unwrap_or(fallback_server_id),
+        acquired_at: now_ms,
+        t1_ms: t1_secs.saturating_mul(1000),
+        t2_ms: t2_secs.saturating_mul(1000),
+        expire_ms: lease_secs.saturating_mul(1000),
+    }
+}
+
+/// Exponential backoff starting at 4s, capped at 64s.
+fn backoff_ms(retries: u8) -> u64 {
+    let shift = retries.min(4);
+    (INITIAL_RETRY_MS << shift).min(MAX_RETRY_MS)
+}
+
+/// Per RFC 2131, retry Renewing/Rebinding halfway to the next deadline (min 60s).
+fn half_remaining(now_ms: u64, deadline_ms: u64) -> u64 {
+    deadline_ms.saturating_sub(now_ms).div_ceil(2).max(60_000)
+}
+
+pub struct DhcpSocket {
+    client: DhcpClient,
+    pending_event: Option<DhcpEvent>,
+    pending_tx: Option<PendingTx>,
+}
+
+impl DhcpSocket {
+    pub fn new(mac: MacAddr, initial_xid: u32) -> Self {
+        Self {
+            client: DhcpClient::new(mac, initial_xid),
+            pending_event: None,
+            pending_tx: None,
+        }
+    }
+
+    pub fn start(&mut self, now_ms: u64) {
+        let action = self.client.handle(Event::Start, now_ms);
+        self.apply_action(action);
+    }
+
+    pub fn link_down(&mut self, now_ms: u64) {
+        self.pending_tx = None;
+        let action = self.client.handle(Event::LinkDown, now_ms);
+        self.apply_action(action);
+    }
+
+    pub fn poll(&mut self) -> Option<DhcpEvent> {
+        self.pending_event.take()
+    }
+
+    pub fn poll_at(&self) -> Option<u64> {
+        if self.pending_tx.is_some() {
+            return Some(0); // Ready to transmit immediately
+        }
+        self.client.poll_at()
+    }
+
+    pub fn process<T: AsRef<[u8]> + ?Sized>(
+        &mut self,
+        src_port: u16,
+        dst_port: u16,
+        udp_payload: &T,
+        now_ms: u64,
+    ) {
+        if src_port != DHCP_SERVER_PORT || dst_port != DHCP_CLIENT_PORT {
+            return;
+        }
+
+        let Ok(packet) = dhcpv4::DhcpPacket::new_checked(udp_payload.as_ref()) else {
+            return;
+        };
+
+        // Fast-path filter before walking the TLV options
+        if packet.client_hardware_address() != self.client.mac {
+            return;
+        }
+
+        let Ok(repr) = dhcpv4::Repr::parse(&packet) else {
+            return;
+        };
+
+        let action = self.client.handle(Event::PacketReceived(repr), now_ms);
+        self.apply_action(action);
+    }
+
+    fn prepare(
+        &mut self,
+        tx_buf: &mut [u8],
+        now_ms: u64,
+    ) -> Result<Option<(Ipv4Addr, Ipv4Addr, usize)>, NetError> {
+        // Drive timer transitions if due
+        if self.pending_tx.is_none() {
+            if let Some(deadline) = self.client.poll_at() {
+                if now_ms >= deadline {
+                    let action = self.client.handle(Event::TimerExpired, now_ms);
+                    self.apply_action(action);
+                }
+            }
+        }
+
+        let Some(tx) = self.pending_tx else {
+            return Ok(None);
+        };
+
+        let len = tx.repr.buffer_len();
+        if tx_buf.len() < len {
+            return Err(NetError::Parse(ParserError::Truncated));
+        }
+
+        let mut packet = dhcpv4::DhcpPacket::new_checked(&mut tx_buf[..len])?;
+        tx.repr.emit(&mut packet)?;
+        self.pending_tx = None;
+
+        // Bound/Renewing/Rebinding use ciaddr as src_ip; Selecting/Requesting use 0.0.0.0
+        let src_ip = tx.repr.client_ip;
+        Ok(Some((src_ip, tx.dst_ip, len)))
+    }
+
+    pub(crate) fn dispatch<F>(&mut self, now_ms: u64, mut emit: F)
+    where
+        F: FnMut(ipv4::Repr, IpPayload<'_>) -> Result<(), NetError>,
+    {
+        let mut buf = [0u8; 576];
+        let Ok(Some((src_addr, dst_addr, len))) = self.prepare(&mut buf, now_ms) else {
+            return;
+        };
+
+        let udp_repr = udp::Repr {
+            src_port: DHCP_CLIENT_PORT,
+            dst_port: DHCP_SERVER_PORT,
+            data: &buf[..len],
+        };
+        let ip_repr = ipv4::Repr {
+            ttl: 64,
+            next_hdr: 17,
+            len: udp_repr.buffer_len() as u16,
+            src_addr,
+            dst_addr,
+        };
+        let _ = emit(ip_repr, IpPayload::Udp(udp_repr));
+    }
+
+    fn apply_action(&mut self, action: Action<'static>) {
+        match action {
+            Action::None => {}
+            Action::SendBroadcast(repr) => {
+                self.pending_tx = Some(PendingTx {
+                    dst_ip: Ipv4Addr::BROADCAST,
+                    repr,
+                });
+            }
+            Action::SendUnicast { to, repr } => {
+                self.pending_tx = Some(PendingTx { dst_ip: to, repr });
+            }
+            Action::Configured(lease) => {
+                self.pending_event = Some(DhcpEvent::Configured(lease));
+            }
+            Action::Deconfigured => {
+                self.pending_event = Some(DhcpEvent::Deconfigured);
+            }
+        }
+    }
+}
