@@ -4,6 +4,7 @@ pub mod arp;
 pub mod arp_cache;
 pub mod checksum;
 pub mod device;
+pub mod dhcpv4;
 pub mod ethernet;
 pub mod icmp;
 pub mod interface;
@@ -17,6 +18,9 @@ pub enum ParserError {
     InvalidLength,
     InvalidChecksum,
     UnknownValue,
+    MissingLength,
+    TruncatedValue,
+    Truncated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +109,10 @@ impl MacAddr {
 
     pub fn is_multicast(&self) -> bool {
         (self.0[0] & 1) != 0
+    }
+
+    pub const fn len() -> u8 {
+        6
     }
 }
 

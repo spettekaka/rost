@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 #![feature(binary_heap_pop_if)]
+#![feature(const_slice_make_iter)]
+#![feature(const_trait_impl)]
 
 pub mod alloc;
 pub mod arch;
