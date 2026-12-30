@@ -84,7 +84,7 @@ pub fn init(irq: InterruptId, dev: VirtIONet) {
     let xid = random::get_u32();
     let mut dhcp_socket = DhcpSocket::new(mac, xid);
 
-    let now = rost_core::arch::riscv::time_u64();
+    let now = rost_core::arch::riscv::uptime().as_millis() as u64;
     dhcp_socket.start(now);
 
     let dhcp_handler = sockets
@@ -122,7 +122,7 @@ pub fn configure_ipv4(cfg: Ipv4Config) -> Result<(), NetError> {
 
 pub fn send_arp_request(ip: Ipv4Addr) -> Result<(), NetError> {
     let mut dev = KernelNetDevice;
-    let now = rost_core::arch::riscv::time_u64();
+    let now = rost_core::arch::riscv::uptime().as_millis() as u64;
 
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
@@ -136,7 +136,7 @@ pub fn send_arp_request(ip: Ipv4Addr) -> Result<(), NetError> {
 }
 
 pub fn lookup_arp(ip: Ipv4Addr) -> LookupResult {
-    let now = rost_core::arch::riscv::time_u64();
+    let now = rost_core::arch::riscv::uptime().as_millis() as u64;
 
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
@@ -178,7 +178,7 @@ pub fn handle_net_interrupt() {
 
 pub fn poll() {
     let mut dev = KernelNetDevice;
-    let now = rost_core::arch::riscv::time_u64();
+    let now = rost_core::arch::riscv::uptime().as_millis() as u64;
 
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
