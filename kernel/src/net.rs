@@ -12,6 +12,7 @@ use rost_core::{
         interface::{Interface, Ipv4Config},
         socket::{
             self, Socket, SocketHandle, SocketSet,
+            dhcpv4::{DhcpEvent, DhcpSocket},
             icmp::{IcmpEndpoint, IcmpSocket},
         },
     },
@@ -19,7 +20,10 @@ use rost_core::{
     virtio::net::{VirtIONet, frame::RxFrame},
 };
 
-use crate::plic::{self, InterruptId};
+use crate::{
+    plic::{self, InterruptId},
+    random,
+};
 
 static VIRTIO_DEV: Mutex<Option<VirtIONet>> = Mutex::new(None);
 static NET_STACK: Mutex<Option<NetStack>> = Mutex::new(None);
@@ -33,6 +37,7 @@ static PING_PAYLOD: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 struct NetStack {
     iface: Interface,
     sockets: SocketSet,
+    dhcp_socket: SocketHandle,
 }
 
 pub struct SocketGuard(SocketHandle);
@@ -75,11 +80,23 @@ pub fn init(irq: InterruptId, dev: VirtIONet) {
     let mac = dev.mac();
     let iface = Interface::new(mac, None, ARP_TTL_MS);
 
+    let mut sockets = SocketSet::default();
+    let xid = random::get_u32();
+    let mut dhcp_socket = DhcpSocket::new(mac, xid);
+
+    let now = rost_core::arch::riscv::time_u64();
+    dhcp_socket.start(now);
+
+    let dhcp_handler = sockets
+        .add(Socket::Dhcp(dhcp_socket))
+        .expect("Failed to add dhcp socket");
+
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
             *ns = Some(NetStack {
                 iface: iface,
-                sockets: SocketSet::default(),
+                sockets: sockets,
+                dhcp_socket: dhcp_handler,
             })
         });
         VIRTIO_DEV.with_lock(|d| {
@@ -167,6 +184,29 @@ pub fn poll() {
         NET_STACK.with_lock(|ns| {
             if let Some(stack) = ns.as_mut() {
                 stack.iface.poll(&mut dev, &mut stack.sockets, now);
+
+                let dhcp_event = match stack.sockets.get_mut(stack.dhcp_socket) {
+                    Some(Socket::Dhcp(dhcp)) => dhcp.poll(),
+                    _ => None,
+                };
+                if let Some(event) = dhcp_event {
+                    match event {
+                        DhcpEvent::Configured(lease) => {
+                            let netmask = lease
+                                .subnet_mask
+                                .map(|m| u32::from(m).leading_ones() as u8)
+                                .unwrap_or(24);
+                            stack.iface.configure_ipv4(Ipv4Config {
+                                addr: lease.ip,
+                                netmask,
+                                gw: lease.router,
+                            });
+                        }
+                        DhcpEvent::Deconfigured => {
+                            stack.iface.clear_ipv4();
+                        }
+                    }
+                }
             }
         });
     });

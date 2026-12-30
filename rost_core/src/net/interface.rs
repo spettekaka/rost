@@ -66,6 +66,10 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         self.ipv4 = Some(ipv4);
     }
 
+    pub fn clear_ipv4(&mut self) {
+        self.ipv4 = None;
+    }
+
     pub fn lookup_arp(&mut self, ip: Ipv4Addr, now: u64) -> LookupResult {
         self.arp_cache.lookup(ip, now)
     }
