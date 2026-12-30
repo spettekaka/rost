@@ -108,6 +108,13 @@ pub fn get_thread_local_source() -> &'static mut HartEntropySrc {
     unsafe { &mut PER_HART_SRSC[hart] }
 }
 
+pub fn get_u32() -> u32 {
+    let hart = crate::arch::riscv::thread_pointer();
+
+    let csprng = unsafe { PER_HART_SRSC[hart].csprng.get_mut() };
+    csprng.get_random::<u32>()
+}
+
 pub fn get_random_bytes(dest: &mut [u8]) {
     let hart = crate::arch::riscv::thread_pointer();
     unsafe {
