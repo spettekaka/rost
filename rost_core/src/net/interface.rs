@@ -10,7 +10,10 @@ use crate::{
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
         icmp::IcmpPacket,
-        socket::{Socket, SocketSet},
+        socket::{
+            Socket, SocketSet,
+            dhcpv4::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT},
+        },
         udp::UdpPacket,
     },
     virtio::net::frame::RxFrame,
@@ -245,11 +248,32 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         &mut self,
         frame: &EthFrame<&'a [u8]>,
         sockets: &mut SocketSet,
-        _now: u64,
+        now: u64,
     ) -> Option<(ipv4::Repr, IpPayload<'a>)> {
         let ip_pkt = ipv4::Ipv4Packet::new_checked(frame.payload()).ok()?;
         let ip_repr = ipv4::Repr::parse(&ip_pkt).ok()?;
 
+        // Fast track DHCP
+        if ip_pkt.next_header() == 17 {
+            let udp_pkt = udp::UdpPacket::new_checked(ip_pkt.payload()).ok()?;
+
+            if udp_pkt.src_port() == DHCP_SERVER_PORT && udp_pkt.dst_port() == DHCP_CLIENT_PORT {
+                if let Some(dhcp_socket) = sockets.iter_mut().find_map(|s| match s {
+                    Socket::Dhcp(dhcp) => Some(dhcp),
+                    _ => None,
+                }) {
+                    dhcp_socket.process(
+                        udp_pkt.src_port(),
+                        udp_pkt.dst_port(),
+                        udp_pkt.payload(),
+                        now,
+                    );
+                    return None;
+                }
+            };
+        }
+
+        // Handle non-DHCP packets
         let dst = ip_pkt.dst_addr();
         if dst != Ipv4Addr::BROADCAST && self.ipv4_addr()?.0 != dst {
             return None;
