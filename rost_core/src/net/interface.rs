@@ -34,6 +34,17 @@ pub struct Ipv4Config {
     pub gw: Option<Ipv4Addr>,
 }
 
+impl Display for Ipv4Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ip {}/{}", self.addr, self.netmask)?;
+        if let Some(ip) = self.gw {
+            write!(f, " gw {}", ip)
+        } else {
+            write!(f, " gw None")
+        }
+    }
+}
+
 pub struct Interface<const ARP_CACHE_SIZE: usize = 32> {
     mac_addr: MacAddr,
     ipv4: Option<Ipv4Config>,
@@ -66,6 +77,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
     }
 
     pub fn configure_ipv4(&mut self, ipv4: Ipv4Config) {
+        log::info!("ipv4: Configuring interface {}", ipv4);
         self.ipv4 = Some(ipv4);
     }
 
