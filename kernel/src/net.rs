@@ -6,7 +6,7 @@ use core::{
 use rost_core::{
     consts::ARP_TTL_MS,
     net::{
-        MacAddr, NetError,
+        Ipv4Network, MacAddr, NetError,
         arp_cache::LookupResult,
         device::NetDevice,
         interface::{Interface, Ipv4Config},
@@ -116,6 +116,18 @@ pub fn configure_ipv4(cfg: Ipv4Config) -> Result<(), NetError> {
                 Err(NetError::NotInitialized)
             }
         })
+    })
+}
+
+pub fn ipv4_addr() -> Option<Ipv4Network> {
+    crate::interrupt::free(|| {
+        NET_STACK.with_lock(|ns| ns.as_ref().and_then(|stack| stack.iface.ipv4_addr()))
+    })
+}
+
+pub fn ipv4_default_gw() -> Option<Ipv4Addr> {
+    crate::interrupt::free(|| {
+        NET_STACK.with_lock(|ns| ns.as_ref().and_then(|stack| stack.iface.ipv4_default_gw()))
     })
 }
 
