@@ -8,7 +8,7 @@ use core::{
 use alloc::boxed::Box;
 
 use rost_core::{
-    consts::MAX_HARTS, random::KernelCsprng, random::chacha20::ChaCha20Csprng,
+    consts::MAX_HARTS, random::KernelCsprng, random::Rng, random::chacha20::ChaCha20Csprng,
     sync::spinlock::Mutex, virtio::rng::VirtIORng,
 };
 use zeroize::Zeroize;

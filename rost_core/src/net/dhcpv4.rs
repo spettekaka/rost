@@ -341,7 +341,7 @@ impl<T: AsRef<[u8]> + AsMut<[u8]>> DhcpPacket<T> {
     }
 
     pub fn set_hardware_type(&mut self) {
-        self.bytes.as_mut()[field::HLEN] = 1; // Ethernet
+        self.bytes.as_mut()[field::HTYPE] = 1; // Ethernet
     }
 
     pub fn set_hardware_length(&mut self, len: u8) {
@@ -463,6 +463,12 @@ impl<'a> Repr<'a> {
         }
         if self.rebinding_time.is_some() {
             len += 6;
+        }
+        if matches!(
+            self.message_type,
+            MessageType::Discover | MessageType::Request
+        ) {
+            len += 5;
         }
 
         let dns_count = self.dns_servers.iter().flatten().count();

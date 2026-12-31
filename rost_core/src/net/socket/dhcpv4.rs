@@ -555,6 +555,8 @@ impl DhcpSocket {
             return;
         };
 
+        log::debug!("{}", repr);
+
         let action = self.client.handle(Event::PacketReceived(repr), now_ms);
         self.apply_action(action);
     }
