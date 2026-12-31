@@ -141,7 +141,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
                     }
                 }
             }
-            EtherType::Ipv6 => todo!(),
+            EtherType::Ipv6 => log::warn!("IPv6 packet received, discarding"),
             EtherType::Unknown(val) => log::warn!("Unknown ethernet frame received {:x}", val),
         }
     }
