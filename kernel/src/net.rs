@@ -111,8 +111,7 @@ pub fn configure_ipv4(cfg: Ipv4Config) -> Result<(), NetError> {
     crate::interrupt::free(|| {
         NET_STACK.with_lock(|ns| {
             if let Some(stack) = ns.as_mut() {
-                stack.iface.configure_ipv4(cfg);
-                Ok(())
+                stack.iface.configure_ipv4(cfg)
             } else {
                 Err(NetError::NotInitialized)
             }
@@ -198,11 +197,13 @@ pub fn poll() {
                                 .unwrap_or(24);
 
                             log::info!("dhcp lease: {}", lease);
-                            stack.iface.configure_ipv4(Ipv4Config {
+                            if let Err(e) = stack.iface.configure_ipv4(Ipv4Config {
                                 addr: lease.ip,
                                 netmask,
                                 gw: lease.router,
-                            });
+                            }) {
+                                log::error!("dhcp: Failed to apply lease. {:#?}", e);
+                            }
                         }
                         DhcpEvent::Deconfigured => {
                             stack.iface.clear_ipv4();

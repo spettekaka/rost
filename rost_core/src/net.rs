@@ -42,6 +42,7 @@ pub enum NetError {
     Timeout,
     InvalidArgument,
     AddressInUse,
+    NoRouteToHost,
 }
 
 impl From<ParserError> for NetError {

@@ -90,14 +90,15 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
     pub fn configure_ipv4(&mut self, cfg: Ipv4Config) -> Result<(), NetError> {
         log::info!("ipv4: Configuring interface {}", cfg);
-        self.ipv4 = Some(Ipv4Network::from(cfg));
         if let Some(gw) = cfg.gw {
             self.routes.add_default_ipv4_route(gw)?;
         }
+        self.ipv4 = Some(Ipv4Network::from(cfg));
         Ok(())
     }
 
     pub fn clear_ipv4(&mut self) {
+        self.routes.remove_default_ipv4_route();
         self.ipv4 = None;
     }
 
@@ -240,8 +241,8 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         let arp_packet = ArpPacket::new_checked(frame.payload()).ok()?;
         let arp_repr = arp::Repr::parse(&arp_packet);
 
-        if let Some((addr, _)) = self.ipv4_addr()
-            && addr != arp_repr.dst_protocol_addr
+        if let Some(net) = self.ipv4_addr()
+            && net.addr() != arp_repr.dst_protocol_addr
         {
             return None;
         }
@@ -411,9 +412,11 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         let dst_mac = if dst == Ipv4Addr::BROADCAST {
             crate::net::MacAddr::BROADCAST
         } else {
-            // TODO: Proper routing
-            let next_hop = self.ipv4_default_gw().ok_or(NetError::NotInitialized)?;
-
+            let next_hop = if self.ipv4.is_some_and(|net| net.contains(dst)) {
+                dst
+            } else {
+                self.routes.lookup(dst).ok_or(NetError::NoRouteToHost)?
+            };
             match self.arp_cache.lookup(next_hop, now) {
                 LookupResult::Miss => {
                     self.send_arp_request(dev, next_hop, now)?;
@@ -563,11 +566,13 @@ mod tests {
         assert_eq!(iface.ipv4_addr(), None);
         assert_eq!(iface.ipv4_default_gw(), None);
 
-        iface.configure_ipv4(Ipv4Config {
-            addr: IFACE_IP,
-            netmask: 24,
-            gw: Some(GW_IP),
-        });
+        iface
+            .configure_ipv4(Ipv4Config {
+                addr: IFACE_IP,
+                netmask: 24,
+                gw: Some(GW_IP),
+            })
+            .unwrap();
         assert_eq!(iface.ipv4_addr(), Some(Ipv4Network::new(IFACE_IP, 24)));
         assert_eq!(iface.ipv4_default_gw(), Some(GW_IP));
 
