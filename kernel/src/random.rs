@@ -69,6 +69,8 @@ pub fn init(irq: InterruptId, dev: VirtIORng) {
     let reseed = rost_core::timer::TimerAction::Periodic(10_000_000, Box::new(request_reseed));
 
     crate::timer::register_timer_periodic(reseed);
+
+    wait_until_seeded()
 }
 
 /// Non-blocking, safe to call from a interrupt context
@@ -111,8 +113,26 @@ pub fn get_thread_local_source() -> &'static mut HartEntropySrc {
 pub fn get_u32() -> u32 {
     let hart = crate::arch::riscv::thread_pointer();
 
-    let csprng = unsafe { PER_HART_SRSC[hart].csprng.get_mut() };
-    csprng.get_random::<u32>()
+    unsafe {
+        let csprng = PER_HART_SRSC[hart].csprng.get_mut();
+        let generation = PER_HART_SRSC[hart].generation;
+
+        let base_gen = BASE_GENERATION.load(Ordering::Acquire);
+
+        if generation != base_gen {
+            crate::interrupt::free(|| {
+                BASE_CSPRNG.with_lock(|base_csprng| {
+                    let seed = base_csprng.fast_key_erasure();
+                    let mut seed = to_le_bytes(&seed);
+                    csprng.seed(&seed);
+
+                    seed.zeroize();
+                });
+                PER_HART_SRSC[hart].generation = base_gen;
+            })
+        };
+        csprng.get_random::<u32>()
+    }
 }
 
 pub fn get_random_bytes(dest: &mut [u8]) {
@@ -121,7 +141,7 @@ pub fn get_random_bytes(dest: &mut [u8]) {
         let csprng = PER_HART_SRSC[hart].csprng.get_mut();
         let generation = PER_HART_SRSC[hart].generation;
 
-        let base_gen = BASE_GENERATION.load(Ordering::Relaxed);
+        let base_gen = BASE_GENERATION.load(Ordering::Acquire);
 
         if generation != base_gen {
             crate::interrupt::free(|| {
@@ -170,5 +190,19 @@ pub fn handle_rng_interrupt() {
         let entropy = unsafe { &mut *ENTROPY_BUF.get() };
         crng_reseed(entropy);
         RESEED_TRIGGERED.store(false, Ordering::Release);
+    }
+}
+
+pub fn is_seeded() -> bool {
+    BASE_GENERATION.load(Ordering::Acquire) > 0
+}
+
+pub fn wait_until_seeded() {
+    while !is_seeded() {
+        crate::interrupt::free(|| {
+            if !is_seeded() {
+                rost_core::arch::riscv::wait();
+            }
+        });
     }
 }
