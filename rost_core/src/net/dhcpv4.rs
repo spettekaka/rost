@@ -717,3 +717,165 @@ impl<T: AsRef<[u8]>> Display for DhcpPacket<&T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate alloc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const MAC: MacAddr = MacAddr([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+
+    fn base_repr(message_type: MessageType) -> Repr<'static> {
+        Repr {
+            message_type,
+            transaction_id: 0x1234_5678,
+            secs: 7,
+            client_hardware_address: MAC,
+            client_ip: Ipv4Addr::UNSPECIFIED,
+            your_ip: Ipv4Addr::new(10, 0, 2, 15),
+            server_ip: Ipv4Addr::new(10, 0, 2, 2),
+            gateway: Ipv4Addr::UNSPECIFIED,
+            subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+            router: Some(Ipv4Addr::new(10, 0, 2, 2)),
+            dns_servers: [
+                Some(Ipv4Addr::new(10, 0, 2, 3)),
+                Some(Ipv4Addr::new(8, 8, 8, 8)),
+            ],
+            requested_ip: Some(Ipv4Addr::new(10, 0, 2, 15)),
+            lease_duration: Some(3600),
+            server_identifier: Some(Ipv4Addr::new(10, 0, 2, 2)),
+            renewal_time: Some(1800),
+            rebinding_time: Some(3150),
+            parameter_request_list: None,
+        }
+    }
+
+    #[test]
+    fn test_opcode_and_message_type_conversions() {
+        assert_eq!(OpCode::from(1), OpCode::Request);
+        assert_eq!(OpCode::from(2), OpCode::Reply);
+        assert_eq!(OpCode::from(9), OpCode::Unknown(9));
+        assert_eq!(u8::from(OpCode::Request), 1);
+        assert_eq!(u8::from(OpCode::Reply), 2);
+        assert_eq!(u8::from(OpCode::Unknown(9)), 9);
+
+        for (raw, ty) in [
+            (1, MessageType::Discover),
+            (2, MessageType::Offer),
+            (3, MessageType::Request),
+            (4, MessageType::Decline),
+            (5, MessageType::Ack),
+            (6, MessageType::Nak),
+            (7, MessageType::Release),
+            (8, MessageType::Inform),
+            (42, MessageType::Unknown(42)),
+        ] {
+            assert_eq!(MessageType::from(raw), ty);
+            assert_eq!(u8::from(ty), raw);
+        }
+    }
+
+    #[test]
+    fn test_repr_emit_and_parse_roundtrip_ack() {
+        let repr = base_repr(MessageType::Ack);
+        let len = repr.buffer_len();
+        let mut buf = vec![0u8; len];
+
+        let mut pkt = DhcpPacket::new_checked(&mut buf[..]).unwrap();
+        repr.emit(&mut pkt).unwrap();
+
+        let parsed_pkt = DhcpPacket::new_checked(&buf[..]).unwrap();
+        assert_eq!(parsed_pkt.opcode(), OpCode::Reply);
+        assert_eq!(parsed_pkt.hardware_type(), 1);
+        assert_eq!(parsed_pkt.hardware_length(), 6);
+        assert_eq!(parsed_pkt.magic_number(), DHCP_MAGIC_NUMBER);
+        assert_eq!(parsed_pkt.sname().unwrap(), None);
+        assert_eq!(parsed_pkt.file().unwrap(), None);
+
+        let parsed = Repr::parse(&parsed_pkt).unwrap();
+        assert_eq!(parsed, repr);
+    }
+
+    #[test]
+    fn test_repr_emit_and_parse_discover_includes_param_list() {
+        let mut repr = base_repr(MessageType::Discover);
+        repr.subnet_mask = None;
+        repr.router = None;
+        repr.dns_servers = [None, None];
+        repr.requested_ip = None;
+        repr.lease_duration = None;
+        repr.server_identifier = None;
+        repr.renewal_time = None;
+        repr.rebinding_time = None;
+
+        let mut buf = vec![0u8; repr.buffer_len()];
+        let mut pkt = DhcpPacket::new_checked(&mut buf[..]).unwrap();
+        repr.emit(&mut pkt).unwrap();
+
+        let parsed_pkt = DhcpPacket::new_checked(&buf[..]).unwrap();
+        assert_eq!(parsed_pkt.opcode(), OpCode::Request);
+        let parsed = Repr::parse(&parsed_pkt).unwrap();
+        assert_eq!(parsed.message_type, MessageType::Discover);
+        assert_eq!(
+            parsed.parameter_request_list,
+            Some(DEFAULT_PARAM_REQUEST_LIST)
+        );
+        assert_eq!(parsed.transaction_id, repr.transaction_id);
+        assert_eq!(parsed.client_hardware_address, MAC);
+    }
+
+    #[test]
+    fn test_options_iter_pad_end_and_errors() {
+        let data = [
+            0, 0, // PAD
+            53, 1, 2, // MessageType = Offer
+            54, 4, 10, 0, 2, 2,   // Server ID
+            255, // END
+            51, 4, 0, 0, 0, 10, // Trailing bytes after END ignored
+        ];
+        let opts: Vec<_> = OptionsIter::new(&data).collect();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(
+            opts[0].unwrap(),
+            DhcpOption {
+                code: 53,
+                data: &[2]
+            }
+        );
+        assert_eq!(
+            opts[1].unwrap(),
+            DhcpOption {
+                code: 54,
+                data: &[10, 0, 2, 2]
+            }
+        );
+
+        let missing_len = [53];
+        assert_eq!(
+            OptionsIter::new(&missing_len).next(),
+            Some(Err(ParserError::MissingLength))
+        );
+
+        let truncated = [54, 4, 10, 0];
+        assert_eq!(
+            OptionsIter::new(&truncated).next(),
+            Some(Err(ParserError::TruncatedValue))
+        );
+    }
+
+    #[test]
+    fn test_parse_rejects_short_packet_and_bad_magic() {
+        let short = [0u8; DHCP_HEADER_LEN];
+        assert_eq!(
+            DhcpPacket::new_checked(&short[..]).err(),
+            Some(ParserError::InvalidLength)
+        );
+
+        let mut bad_magic = vec![0u8; DHCP_HEADER_LEN + 5];
+        bad_magic[field::MCOOKIE].copy_from_slice(&0xdead_beefu32.to_be_bytes());
+        let pkt = DhcpPacket::new_checked(&bad_magic[..]).unwrap();
+        assert_eq!(Repr::parse(&pkt).err(), Some(ParserError::Malformed));
+    }
+}

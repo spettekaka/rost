@@ -194,3 +194,86 @@ impl From<Ipv4Config> for Ipv4Network {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ipv4_network_netmask_and_network() {
+        let n0 = Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 0);
+        assert_eq!(n0.prefix_len(), 0);
+        assert_eq!(n0.netmask(), Ipv4Addr::new(0, 0, 0, 0));
+        assert_eq!(n0.network(), Ipv4Addr::new(0, 0, 0, 0));
+
+        let n24 = Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 42), 24);
+        assert_eq!(n24.addr(), Ipv4Addr::new(192, 168, 1, 42));
+        assert_eq!(n24.prefix_len(), 24);
+        assert_eq!(n24.netmask(), Ipv4Addr::new(255, 255, 255, 0));
+        assert_eq!(n24.network(), Ipv4Addr::new(192, 168, 1, 0));
+
+        let n26 = Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 130), 26);
+        assert_eq!(n26.netmask(), Ipv4Addr::new(255, 255, 255, 192));
+        assert_eq!(n26.network(), Ipv4Addr::new(10, 0, 2, 128));
+
+        let n32 = Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 32);
+        assert_eq!(n32.netmask(), Ipv4Addr::new(255, 255, 255, 255));
+        assert_eq!(n32.network(), Ipv4Addr::new(10, 0, 2, 15));
+    }
+
+    #[test]
+    fn test_ipv4_network_contains() {
+        let net = Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 24);
+        assert!(net.contains(Ipv4Addr::new(10, 0, 2, 0)));
+        assert!(net.contains(Ipv4Addr::new(10, 0, 2, 1)));
+        assert!(net.contains(Ipv4Addr::new(10, 0, 2, 255)));
+        assert!(!net.contains(Ipv4Addr::new(10, 0, 3, 1)));
+        assert!(!net.contains(Ipv4Addr::new(192, 168, 1, 1)));
+
+        let default_net = Ipv4Network::new(Ipv4Addr::UNSPECIFIED, 0);
+        assert!(default_net.contains(Ipv4Addr::new(1, 2, 3, 4)));
+        assert!(default_net.contains(Ipv4Addr::BROADCAST));
+
+        let host_net = Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 32);
+        assert!(host_net.contains(Ipv4Addr::new(10, 0, 2, 15)));
+        assert!(!host_net.contains(Ipv4Addr::new(10, 0, 2, 16)));
+    }
+
+    #[test]
+    fn test_ipv4_network_from_netmask() {
+        let net =
+            Ipv4Network::from_netmask(Ipv4Addr::new(10, 0, 2, 15), Ipv4Addr::new(255, 255, 255, 0))
+                .unwrap();
+        assert_eq!(net, Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 24));
+
+        let host = Ipv4Network::from_netmask(
+            Ipv4Addr::new(10, 0, 2, 15),
+            Ipv4Addr::new(255, 255, 255, 255),
+        )
+        .unwrap();
+        assert_eq!(host.prefix_len(), 32);
+
+        // Non-contiguous netmask rejected
+        assert_eq!(
+            Ipv4Network::from_netmask(Ipv4Addr::new(10, 0, 2, 15), Ipv4Addr::new(255, 0, 255, 0)),
+            Err(NetError::InvalidArgument)
+        );
+        assert_eq!(
+            Ipv4Network::from_netmask(Ipv4Addr::new(10, 0, 2, 15), Ipv4Addr::new(0, 255, 255, 0)),
+            Err(NetError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn test_ipv4_network_from_config() {
+        let cfg = Ipv4Config {
+            addr: Ipv4Addr::new(10, 0, 2, 15),
+            netmask: 24,
+            gw: Some(Ipv4Addr::new(10, 0, 2, 2)),
+        };
+        assert_eq!(
+            Ipv4Network::from(cfg),
+            Ipv4Network::new(Ipv4Addr::new(10, 0, 2, 15), 24)
+        );
+    }
+}

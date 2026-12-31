@@ -722,3 +722,258 @@ impl DhcpSocket {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAC: MacAddr = MacAddr([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    const OTHER_MAC: MacAddr = MacAddr([0x02, 0x00, 0x00, 0x00, 0x00, 0x99]);
+    const XID: u32 = 0xabcd_1234;
+    const OFFERED_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+    const SERVER_IP: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
+    const SUBNET_MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+    const DNS1: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
+
+    fn make_server_reply(
+        message_type: MessageType,
+        xid: u32,
+        mac: MacAddr,
+        server_id: Option<Ipv4Addr>,
+    ) -> dhcpv4::Repr<'static> {
+        dhcpv4::Repr {
+            message_type,
+            transaction_id: xid,
+            secs: 0,
+            client_hardware_address: mac,
+            client_ip: Ipv4Addr::UNSPECIFIED,
+            your_ip: OFFERED_IP,
+            server_ip: SERVER_IP,
+            gateway: Ipv4Addr::UNSPECIFIED,
+            subnet_mask: Some(SUBNET_MASK),
+            router: Some(SERVER_IP),
+            dns_servers: [Some(DNS1), None],
+            requested_ip: None,
+            lease_duration: Some(600),
+            server_identifier: server_id,
+            renewal_time: None,
+            rebinding_time: None,
+            parameter_request_list: None,
+        }
+    }
+
+    fn encode_dhcp(repr: &dhcpv4::Repr<'_>) -> Vec<u8> {
+        let mut buf = vec![0u8; repr.buffer_len()];
+        let mut pkt = dhcpv4::DhcpPacket::new_checked(&mut buf[..]).unwrap();
+        repr.emit(&mut pkt).unwrap();
+        buf
+    }
+
+    #[test]
+    fn test_client_dora_happy_path_and_lease_defaults() {
+        let mut client = DhcpClient::new(MAC, XID);
+        assert_eq!(client.poll_at(), None);
+
+        // Start -> Selecting, broadcast DISCOVER
+        match client.handle(Event::Start, 1_000) {
+            Action::SendBroadcast(repr) => {
+                assert_eq!(repr.message_type, MessageType::Discover);
+                assert_eq!(repr.transaction_id, XID);
+                assert_eq!(repr.client_hardware_address, MAC);
+            }
+            other => panic!("expected SendBroadcast DISCOVER, got {:?}", other),
+        }
+        assert_eq!(client.poll_at(), Some(1_000 + INITIAL_RETRY_MS));
+
+        // OFFER -> Requesting, broadcast REQUEST with requested_ip & server_id
+        let offer = make_server_reply(MessageType::Offer, XID, MAC, Some(SERVER_IP));
+        match client.handle(Event::PacketReceived(offer), 1_500) {
+            Action::SendBroadcast(repr) => {
+                assert_eq!(repr.message_type, MessageType::Request);
+                assert_eq!(repr.requested_ip, Some(OFFERED_IP));
+                assert_eq!(repr.server_identifier, Some(SERVER_IP));
+            }
+            other => panic!("expected SendBroadcast REQUEST, got {:?}", other),
+        }
+
+        // ACK -> Bound with default T1 = 50%, T2 = 87.5%
+        let ack = make_server_reply(MessageType::Ack, XID, MAC, Some(SERVER_IP));
+        match client.handle(Event::PacketReceived(ack), 2_000) {
+            Action::Configured(lease) => {
+                assert_eq!(lease.ip, OFFERED_IP);
+                assert_eq!(lease.subnet_mask, Some(SUBNET_MASK));
+                assert_eq!(lease.router, Some(SERVER_IP));
+                assert_eq!(lease.dns_servers, [Some(DNS1), None]);
+                assert_eq!(lease.server_id, SERVER_IP);
+                assert_eq!(lease.acquired_at, 2_000);
+                assert_eq!(lease.expire_ms, 600_000);
+                assert_eq!(lease.t1_ms, 300_000);
+                assert_eq!(lease.t2_ms, 525_000);
+            }
+            other => panic!("expected Configured, got {:?}", other),
+        }
+        assert_eq!(client.poll_at(), Some(302_000));
+    }
+
+    #[test]
+    fn test_client_ignores_offer_without_server_id_and_nak_resets() {
+        let mut client = DhcpClient::new(MAC, XID);
+        client.handle(Event::Start, 0);
+
+        let bad_offer = make_server_reply(MessageType::Offer, XID, MAC, None);
+        assert_eq!(
+            client.handle(Event::PacketReceived(bad_offer), 100),
+            Action::None
+        );
+        assert!(matches!(client.state, ClientState::Selecting { .. }));
+
+        let valid_offer = make_server_reply(MessageType::Offer, XID, MAC, Some(SERVER_IP));
+        client.handle(Event::PacketReceived(valid_offer), 200);
+
+        let nak = make_server_reply(MessageType::Nak, XID, MAC, Some(SERVER_IP));
+        assert_eq!(
+            client.handle(Event::PacketReceived(nak), 300),
+            Action::Deconfigured
+        );
+        assert_eq!(client.state, ClientState::Init);
+    }
+
+    #[test]
+    fn test_client_renew_rebind_expire_and_backoff() {
+        assert_eq!(backoff_ms(0), 4_000);
+        assert_eq!(backoff_ms(1), 8_000);
+        assert_eq!(backoff_ms(4), 64_000);
+        assert_eq!(backoff_ms(10), 64_000);
+
+        let mut client = DhcpClient::new(MAC, XID);
+        client.handle(Event::Start, 0);
+        let offer = make_server_reply(MessageType::Offer, XID, MAC, Some(SERVER_IP));
+        client.handle(Event::PacketReceived(offer), 100);
+        let ack = make_server_reply(MessageType::Ack, XID, MAC, Some(SERVER_IP));
+        client.handle(Event::PacketReceived(ack), 0);
+
+        // T1 reached (300s) -> Renewing (unicast, ciaddr set, options 50/54 omitted)
+        match client.handle(Event::TimerExpired, 300_000) {
+            Action::SendUnicast { to, repr } => {
+                assert_eq!(to, SERVER_IP);
+                assert_eq!(repr.message_type, MessageType::Request);
+                assert_eq!(repr.client_ip, OFFERED_IP);
+                assert_eq!(repr.requested_ip, None);
+                assert_eq!(repr.server_identifier, None);
+            }
+            other => panic!("expected SendUnicast renewal, got {:?}", other),
+        }
+        assert!(matches!(client.state, ClientState::Renewing { .. }));
+
+        // T2 reached (525s) -> Rebinding (broadcast)
+        match client.handle(Event::TimerExpired, 525_000) {
+            Action::SendBroadcast(repr) => {
+                assert_eq!(repr.message_type, MessageType::Request);
+                assert_eq!(repr.client_ip, OFFERED_IP);
+            }
+            other => panic!("expected SendBroadcast rebind, got {:?}", other),
+        }
+        assert!(matches!(client.state, ClientState::Rebinding { .. }));
+
+        // Lease expires (600s) -> Init + Deconfigured
+        assert_eq!(
+            client.handle(Event::TimerExpired, 600_000),
+            Action::Deconfigured
+        );
+        assert_eq!(client.state, ClientState::Init);
+    }
+
+    #[test]
+    fn test_client_requesting_retries_restart_discovery() {
+        let mut client = DhcpClient::new(MAC, XID);
+        client.handle(Event::Start, 0);
+        let offer = make_server_reply(MessageType::Offer, XID, MAC, Some(SERVER_IP));
+        client.handle(Event::PacketReceived(offer), 100);
+
+        for _ in 0..MAX_REQUEST_RETRIES {
+            match client.handle(Event::TimerExpired, 1_000) {
+                Action::SendBroadcast(repr) => {
+                    assert_eq!(repr.message_type, MessageType::Request);
+                }
+                other => panic!("expected REQUEST retry, got {:?}", other),
+            }
+        }
+
+        // Next timeout restarts discovery with a fresh XID
+        match client.handle(Event::TimerExpired, 2_000) {
+            Action::SendBroadcast(repr) => {
+                assert_eq!(repr.message_type, MessageType::Discover);
+            }
+            other => panic!("expected DISCOVER restart, got {:?}", other),
+        }
+        assert!(matches!(client.state, ClientState::Selecting { .. }));
+    }
+
+    #[test]
+    fn test_socket_full_exchange_and_filtering() {
+        let mut sock = DhcpSocket::new(MAC, XID);
+        assert_eq!(sock.poll_at(), None);
+        assert_eq!(sock.poll(), None);
+
+        // Start queues a broadcast DISCOVER immediately
+        sock.start(100);
+        assert_eq!(sock.poll_at(), Some(0));
+
+        let mut buf = [0u8; 576];
+        let (src, dst, len) = sock.prepare(&mut buf, 100).unwrap().unwrap();
+        assert_eq!(src, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(dst, Ipv4Addr::BROADCAST);
+        let disc_pkt = dhcpv4::DhcpPacket::new_checked(&buf[..len]).unwrap();
+        let disc_repr = dhcpv4::Repr::parse(&disc_pkt).unwrap();
+        assert_eq!(disc_repr.message_type, MessageType::Discover);
+
+        // Wrong port and wrong MAC are ignored
+        let offer_bytes = encode_dhcp(&make_server_reply(
+            MessageType::Offer,
+            XID,
+            MAC,
+            Some(SERVER_IP),
+        ));
+        sock.process(1234, DHCP_CLIENT_PORT, &offer_bytes, 200);
+        assert_eq!(sock.pending_tx.is_none(), true);
+
+        let wrong_mac_bytes = encode_dhcp(&make_server_reply(
+            MessageType::Offer,
+            XID,
+            OTHER_MAC,
+            Some(SERVER_IP),
+        ));
+        sock.process(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, &wrong_mac_bytes, 200);
+        assert_eq!(sock.pending_tx.is_none(), true);
+
+        // Valid OFFER queues a REQUEST
+        sock.process(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, &offer_bytes, 200);
+        let (src, dst, len) = sock.prepare(&mut buf, 200).unwrap().unwrap();
+        assert_eq!(src, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(dst, Ipv4Addr::BROADCAST);
+        let req_pkt = dhcpv4::DhcpPacket::new_checked(&buf[..len]).unwrap();
+        assert_eq!(
+            dhcpv4::Repr::parse(&req_pkt).unwrap().message_type,
+            MessageType::Request
+        );
+
+        // Valid ACK produces Configured event (consumed once)
+        let ack_bytes = encode_dhcp(&make_server_reply(
+            MessageType::Ack,
+            XID,
+            MAC,
+            Some(SERVER_IP),
+        ));
+        sock.process(DHCP_SERVER_PORT, DHCP_CLIENT_PORT, &ack_bytes, 300);
+        match sock.poll() {
+            Some(DhcpEvent::Configured(lease)) => assert_eq!(lease.ip, OFFERED_IP),
+            other => panic!("expected Configured event, got {:?}", other),
+        }
+        assert_eq!(sock.poll(), None);
+
+        // Link down emits Deconfigured and clears pending TX
+        sock.link_down(400);
+        assert_eq!(sock.poll(), Some(DhcpEvent::Deconfigured));
+        assert_eq!(sock.poll_at(), None);
+    }
+}
