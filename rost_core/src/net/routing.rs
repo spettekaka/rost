@@ -73,7 +73,7 @@ impl Routes {
         Ok(())
     }
 
-    pub fn lookup(&mut self, addr: Ipv4Addr) -> Option<Ipv4Addr> {
+    pub fn lookup(&self, addr: Ipv4Addr) -> Option<Ipv4Addr> {
         self.routes
             .iter()
             // Keep only matching routes
