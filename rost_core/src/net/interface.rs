@@ -10,6 +10,7 @@ use crate::{
         device::NetDevice,
         ethernet::{ETH_HDR_LEN, ETH_MAX_LEN, EthFrame},
         icmp::IcmpPacket,
+        routing::Routes,
         socket::{
             Socket, SocketSet,
             dhcpv4::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT},
@@ -47,16 +48,23 @@ impl Display for Ipv4Config {
 
 pub struct Interface<const ARP_CACHE_SIZE: usize = 32> {
     mac_addr: MacAddr,
-    ipv4: Option<Ipv4Config>,
+    ipv4: Option<Ipv4Network>,
     arp_cache: ArpCache<ARP_CACHE_SIZE>,
+    routes: Routes,
 }
 
 impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
-    pub fn new(mac: MacAddr, ipv4: Option<Ipv4Config>, arp_ttl: u64) -> Self {
+    pub fn new(mac: MacAddr, ipv4_cfg: Option<Ipv4Config>, arp_ttl: u64) -> Self {
+        let ipv4 = if let Some(cfg) = ipv4_cfg {
+            Some(Ipv4Network::from(cfg))
+        } else {
+            None
+        };
         Self {
             mac_addr: mac,
             ipv4,
             arp_cache: ArpCache::new(arp_ttl),
+            routes: Routes::new(),
         }
     }
 
@@ -64,21 +72,29 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         self.mac_addr
     }
 
-    pub fn ipv4_addr(&self) -> Option<(Ipv4Addr, u8)> {
-        Some((self.ipv4?.addr, self.ipv4?.netmask))
+    pub fn ipv4_addr(&self) -> Option<Ipv4Network> {
+        self.ipv4
     }
 
     pub fn ipv4_default_gw(&self) -> Option<Ipv4Addr> {
-        Some(self.ipv4?.gw?)
+        self.routes.get_default_ipv4_route()
     }
 
     pub fn add_static_hw_addr(&mut self, mac: MacAddr, ip: Ipv4Addr, now: u64) {
         self.arp_cache.insert(ip, mac, now);
     }
 
-    pub fn configure_ipv4(&mut self, ipv4: Ipv4Config) {
-        log::info!("ipv4: Configuring interface {}", ipv4);
-        self.ipv4 = Some(ipv4);
+    pub fn routes(&self) -> &Routes {
+        &self.routes
+    }
+
+    pub fn configure_ipv4(&mut self, cfg: Ipv4Config) -> Result<(), NetError> {
+        log::info!("ipv4: Configuring interface {}", cfg);
+        self.ipv4 = Some(Ipv4Network::from(cfg));
+        if let Some(gw) = cfg.gw {
+            self.routes.add_default_ipv4_route(gw)?;
+        }
+        Ok(())
     }
 
     pub fn clear_ipv4(&mut self) {
@@ -100,10 +116,12 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
     }
 
     fn dispatch_sockets<D: NetDevice>(&mut self, dev: &mut D, sockets: &mut SocketSet, now: u64) {
-        let (src_addr, _) = self.ipv4_addr().unwrap_or((Ipv4Addr::UNSPECIFIED, 0));
+        let src_net = self
+            .ipv4_addr()
+            .unwrap_or(Ipv4Network::new(Ipv4Addr::UNSPECIFIED, 0));
 
         for socket in sockets.iter_mut() {
-            socket.dispatch(src_addr, now, |ip_repr, payload| {
+            socket.dispatch(src_net.addr(), now, |ip_repr, payload| {
                 self.dispatch_ipv4(dev, &ip_repr, &payload, now)
             });
         }
@@ -199,7 +217,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         let repr = arp::Repr {
             operation: Request,
             src_hardware_addr: self.mac_addr,
-            src_protocol_addr: src_ipv4.0,
+            src_protocol_addr: src_ipv4.addr(),
             dst_hardware_addr: MacAddr::BROADCAST,
             dst_protocol_addr: ipv4_addr,
         };
@@ -212,7 +230,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         arp::Repr {
             operation: arp::Operation::Reply,
             src_hardware_addr: self.mac_addr,
-            src_protocol_addr: src_ipv4.0,
+            src_protocol_addr: src_ipv4.addr(),
             dst_hardware_addr: dst_mac,
             dst_protocol_addr: dst_ip,
         }
@@ -287,7 +305,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
 
         // Handle non-DHCP packets
         let dst = ip_pkt.dst_addr();
-        if dst != Ipv4Addr::BROADCAST && self.ipv4_addr()?.0 != dst {
+        if dst != Ipv4Addr::BROADCAST && self.ipv4_addr()?.addr() != dst {
             return None;
         }
 
@@ -445,7 +463,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
         data: &[u8],
         now: u64,
     ) -> Result<(), NetError> {
-        let (src_addr, _) = self.ipv4_addr().ok_or(NetError::NotInitialized)?;
+        let net = self.ipv4_addr().ok_or(NetError::NotInitialized)?;
         let icmp = icmp::Repr::EchoRequest {
             ident,
             seq_no,
@@ -455,7 +473,7 @@ impl<const ARP_CACHE_SIZE: usize> Interface<ARP_CACHE_SIZE> {
             ttl: 64,
             next_hdr: 1,
             len: icmp.buffer_len() as u16,
-            src_addr,
+            src_addr: net.addr(),
             dst_addr: dst,
         };
         self.dispatch_ipv4(dev, &ip, &IpPayload::Icmpv4(icmp), now)
@@ -550,7 +568,7 @@ mod tests {
             netmask: 24,
             gw: Some(GW_IP),
         });
-        assert_eq!(iface.ipv4_addr(), Some((IFACE_IP, 24)));
+        assert_eq!(iface.ipv4_addr(), Some(Ipv4Network::new(IFACE_IP, 24)));
         assert_eq!(iface.ipv4_default_gw(), Some(GW_IP));
 
         iface.add_static_hw_addr(PEER_MAC, PEER_IP, 100);

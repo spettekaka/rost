@@ -1,4 +1,9 @@
-use core::fmt::{self, Display};
+use core::{
+    fmt::{self, Display},
+    net::Ipv4Addr,
+};
+
+use crate::net::interface::Ipv4Config;
 
 pub mod arp;
 pub mod arp_cache;
@@ -9,6 +14,7 @@ pub mod ethernet;
 pub mod icmp;
 pub mod interface;
 pub mod ipv4;
+pub mod routing;
 pub mod socket;
 pub mod udp;
 
@@ -124,5 +130,66 @@ impl fmt::Display for MacAddr {
             "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
         )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Ipv4Network {
+    addr: Ipv4Addr,
+    prefix: u8,
+}
+
+impl Ipv4Network {
+    pub fn new(addr: Ipv4Addr, netmask: u8) -> Self {
+        Self {
+            addr,
+            prefix: netmask,
+        }
+    }
+
+    pub fn addr(&self) -> Ipv4Addr {
+        self.addr
+    }
+
+    pub fn from_netmask(addr: Ipv4Addr, netmask: Ipv4Addr) -> Result<Self, NetError> {
+        let netmask = netmask.to_bits();
+        if netmask.leading_zeros() == 0 && netmask.trailing_zeros() == netmask.count_zeros() {
+            Ok(Self {
+                addr,
+                prefix: netmask.count_ones() as u8,
+            })
+        } else {
+            Err(NetError::InvalidArgument)
+        }
+    }
+
+    pub const fn prefix_len(&self) -> u8 {
+        self.prefix
+    }
+
+    pub const fn network(&self) -> Ipv4Addr {
+        Ipv4Addr::from_bits(self.addr.to_bits() & self.netmask().to_bits())
+    }
+
+    pub const fn netmask(&self) -> Ipv4Addr {
+        if self.prefix == 0 {
+            return Ipv4Addr::new(0, 0, 0, 0);
+        }
+
+        let number = 0xffffffffu32 << (32 - self.prefix);
+        Ipv4Addr::from_bits(number)
+    }
+
+    pub const fn contains(&self, target: Ipv4Addr) -> bool {
+        (target.to_bits() & self.netmask().to_bits()) == self.network().to_bits()
+    }
+}
+
+impl From<Ipv4Config> for Ipv4Network {
+    fn from(cfg: Ipv4Config) -> Self {
+        Self {
+            addr: cfg.addr,
+            prefix: cfg.netmask,
+        }
     }
 }
