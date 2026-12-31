@@ -196,6 +196,8 @@ pub fn poll() {
                                 .subnet_mask
                                 .map(|m| u32::from(m).leading_ones() as u8)
                                 .unwrap_or(24);
+
+                            log::info!("dhcp lease: {}", lease);
                             stack.iface.configure_ipv4(Ipv4Config {
                                 addr: lease.ip,
                                 netmask,

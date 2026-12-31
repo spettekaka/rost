@@ -1,3 +1,5 @@
+use core::fmt;
+
 use super::*;
 
 use crate::{
@@ -42,6 +44,38 @@ impl Lease {
     }
 }
 
+impl fmt::Display for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ip={}", self.ip)?;
+
+        if let Some(mask) = self.subnet_mask {
+            write!(f, " mask={mask}")?;
+        }
+        if let Some(gw) = self.router {
+            write!(f, " gw={gw}")?;
+        }
+
+        // Only print DNS slots that are Some(...)
+        let mut wrote_dns = false;
+        for dns in self.dns_servers.iter().flatten() {
+            if !wrote_dns {
+                write!(f, " dns={dns}")?;
+                wrote_dns = true;
+            } else {
+                write!(f, ",{dns}")?;
+            }
+        }
+
+        write!(
+            f,
+            " server={} lease={}s (t1={}s t2={}s)",
+            self.server_id,
+            self.expire_ms / 1000,
+            self.t1_ms / 1000,
+            self.t2_ms / 1000,
+        )
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientState {
     Init,
@@ -70,6 +104,51 @@ pub enum ClientState {
         xid: u32,
         next_retry_at: u64,
     },
+}
+
+impl ClientState {
+    pub const fn name(&self) -> &'static str {
+        match self {
+            ClientState::Init => "Init",
+            ClientState::Selecting { .. } => "Selecting",
+            ClientState::Requesting { .. } => "Requesting",
+            ClientState::Bound { .. } => "Bound",
+            ClientState::Renewing { .. } => "Renewing",
+            ClientState::Rebinding { .. } => "Rebinding",
+        }
+    }
+}
+
+impl fmt::Display for ClientState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientState::Init => f.write_str("Init"),
+            ClientState::Selecting { xid, retries, .. } => {
+                write!(f, "Selecting(xid={xid:#010x}, retries={retries})")
+            }
+            ClientState::Requesting {
+                xid,
+                offered_ip,
+                server_id,
+                retries,
+                ..
+            } => {
+                write!(
+                    f,
+                    "Requesting(xid={xid:#010x}, ip={offered_ip}, server={server_id}, retries={retries})"
+                )
+            }
+            ClientState::Bound { lease } => {
+                write!(f, "Bound(ip={}, server={})", lease.ip, lease.server_id)
+            }
+            ClientState::Renewing { lease, xid, .. } => {
+                write!(f, "Renewing(xid={xid:#010x}, ip={})", lease.ip)
+            }
+            ClientState::Rebinding { lease, xid, .. } => {
+                write!(f, "Rebinding(xid={xid:#010x}, ip={})", lease.ip)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -407,6 +486,10 @@ impl DhcpClient {
             (current, _) => (current, Action::None),
         };
 
+        if state.name() != next_state.name() {
+            log::debug!("dhcp: {} -> {}", state.name(), &next_state);
+        }
+
         self.state = next_state;
         action
     }
@@ -555,7 +638,7 @@ impl DhcpSocket {
             return;
         };
 
-        log::debug!("{}", repr);
+        log::info!("{}", repr);
 
         let action = self.client.handle(Event::PacketReceived(repr), now_ms);
         self.apply_action(action);
